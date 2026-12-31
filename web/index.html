@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>homeclean — Home Directory Organizer</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark">HC</div>
+      <div>
+        <div class="brand-title">homeclean</div>
+        <div class="brand-sub">Non-destructive · Loose files only</div>
+      </div>
+    </div>
+
+    <nav class="tabs" role="tablist">
+      <button class="tab active" data-tab="autosort" role="tab">Auto-Sort</button>
+      <button class="tab" data-tab="visual" role="tab">Visual Sorter</button>
+      <button class="tab" data-tab="audit" role="tab">Duplicates &amp; Oddballs</button>
+      <button class="tab" data-tab="history" role="tab">History &amp; Undo</button>
+    </nav>
+
+    <div class="topbar-actions">
+      <button id="btn-refresh" class="btn btn-ghost" title="Rescan folders">Refresh</button>
+      <button id="btn-quit" class="btn btn-danger-ghost" title="Stop local server">Quit Server</button>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- TAB 1: AUTO-SORT -->
+    <section id="tab-autosort" class="panel active">
+      <div class="section-header">
+        <div>
+          <h1>Home Folders</h1>
+          <p class="muted">Select a folder to preview moves, toggle rules, and apply safely. Existing subfolders are never modified.</p>
+        </div>
+        <div class="header-controls">
+          <button id="btn-preview-all" class="btn btn-secondary">Preview All Enabled</button>
+        </div>
+      </div>
+
+      <div id="profile-cards" class="profile-grid"></div>
+
+      <div id="plan-workspace" class="card plan-workspace hidden">
+        <div class="plan-header">
+          <div>
+            <h2 id="plan-title">Dry-Run Preview</h2>
+            <p id="plan-subtitle" class="muted"></p>
+          </div>
+          <div class="plan-actions">
+            <label class="checkbox-inline">
+              <input type="checkbox" id="plan-select-all" checked />
+              <span>Select all moves</span>
+            </label>
+            <button id="btn-apply-plan" class="btn btn-primary">Apply Selected Moves</button>
+          </div>
+        </div>
+
+        <div id="plan-rules-bar" class="rules-bar"></div>
+        <div id="plan-summary-pills" class="summary-pills"></div>
+
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th style="width:36px;"></th>
+                <th>File</th>
+                <th>Destination</th>
+                <th>Rule</th>
+                <th>Size</th>
+                <th>Note</th>
+              </tr>
+            </thead>
+            <tbody id="plan-tbody"></tbody>
+          </table>
+        </div>
+
+        <details id="plan-unmatched-box" class="unmatched-box hidden">
+          <summary id="plan-unmatched-summary">Unmatched loose files</summary>
+          <div id="plan-unmatched-list" class="unmatched-list"></div>
+        </details>
+      </div>
+    </section>
+
+    <!-- TAB 2: VISUAL SORTER -->
+    <section id="tab-visual" class="panel">
+      <div class="section-header visual-header">
+        <div class="visual-source-picker">
+          <label for="visual-source-select" class="label-sm">Folder to sort</label>
+          <select id="visual-source-select" class="select"></select>
+        </div>
+
+        <div class="visual-controls">
+          <input id="visual-search" class="input" type="search" placeholder="Filter filename..." />
+          <label class="checkbox-inline">
+            <input type="checkbox" id="visual-include-all" />
+            <span>Show non-media</span>
+          </label>
+          <div class="segmented">
+            <button id="btn-mode-grid" class="seg-btn active">Grid</button>
+            <button id="btn-mode-speed" class="seg-btn">Speed-Sort</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="visual-layout">
+        <div class="visual-main">
+          <!-- GRID MODE -->
+          <div id="visual-grid-view">
+            <div class="selection-bar">
+              <div class="selection-info">
+                <span id="visual-count-label">0 items</span>
+                <span id="visual-selected-label" class="pill pill-accent hidden">0 selected</span>
+              </div>
+              <div class="selection-actions">
+                <button id="btn-select-all-visual" class="btn btn-ghost btn-sm">Select All</button>
+                <button id="btn-clear-selection" class="btn btn-ghost btn-sm">Clear</button>
+              </div>
+            </div>
+            <p class="hint-line">Tip: Click to select, <strong>Shift+Click</strong> for a range, then click any destination folder on the right.</p>
+            <div id="visual-grid" class="thumb-grid"></div>
+          </div>
+
+          <!-- SPEED-SORT MODE -->
+          <div id="visual-speed-view" class="hidden">
+            <div class="speed-stage card">
+              <div class="speed-top">
+                <span id="speed-counter" class="pill">0 / 0</span>
+                <span id="speed-filename" class="speed-name"></span>
+                <span id="speed-meta" class="muted"></span>
+              </div>
+              <div id="speed-media-wrap" class="speed-media-wrap"></div>
+              <div class="speed-footer">
+                <button id="btn-speed-prev" class="btn btn-ghost btn-sm">← Prev</button>
+                <button id="btn-speed-skip" class="btn btn-secondary btn-sm">Skip (S / →)</button>
+                <button id="btn-speed-undo" class="btn btn-ghost btn-sm">Undo Last (Z)</button>
+                <span class="muted">Keys <strong>1–9</strong> move to pinned folders</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- DESTINATION SIDEBAR -->
+        <aside class="dest-sidebar card">
+          <div class="dest-header">
+            <h3>Move To Folder</h3>
+            <span id="dest-root-label" class="muted small-path"></span>
+          </div>
+          <div class="dest-tools">
+            <input id="dest-search" class="input input-sm" type="search" placeholder="Filter folders..." />
+            <div class="new-folder-row">
+              <input id="new-folder-input" class="input input-sm" type="text" placeholder="New folder name..." />
+              <button id="btn-new-folder" class="btn btn-secondary btn-sm">+ Create</button>
+            </div>
+          </div>
+          <div id="dest-pinned-section" class="dest-group hidden">
+            <div class="dest-group-title">Quick Picks (Keys 1–9 in Speed-Sort)</div>
+            <div id="dest-pinned-list" class="dest-list"></div>
+          </div>
+          <div class="dest-group">
+            <div class="dest-group-title">All Folders</div>
+            <div id="dest-all-list" class="dest-list"></div>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- TAB 3: DUPLICATES & ODDBALLS -->
+    <section id="tab-audit" class="panel">
+      <div class="section-header">
+        <div>
+          <h1>Duplicates &amp; Oddballs</h1>
+          <p class="muted">Exact byte-identical loose files and files missing an extension (identified by file signature).</p>
+        </div>
+        <div class="header-controls">
+          <select id="audit-profile-select" class="select"></select>
+          <button id="btn-run-audit" class="btn btn-primary">Scan Now</button>
+        </div>
+      </div>
+
+      <div id="audit-results" class="audit-stack">
+        <div class="empty-state card">Click <strong>Scan Now</strong> to inspect loose files for exact duplicates and missing extensions.</div>
+      </div>
+    </section>
+
+    <!-- TAB 4: HISTORY & UNDO -->
+    <section id="tab-history" class="panel">
+      <div class="section-header">
+        <div>
+          <h1>History &amp; Undo</h1>
+          <p class="muted">Every move and rename is logged locally so you can reverse any batch cleanly.</p>
+        </div>
+        <button id="btn-refresh-history" class="btn btn-ghost">Refresh History</button>
+      </div>
+      <div id="history-list" class="history-stack"></div>
+    </section>
+  </main>
+
+  <div id="toast-container" class="toast-container"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

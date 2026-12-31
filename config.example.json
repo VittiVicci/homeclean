@@ -1,0 +1,111 @@
+{
+  "version": 1,
+  "settings": {
+    "port": 8765,
+    "collision_mode": "rename",
+    "duplicates_folder": "_Duplicates",
+    "ignore_extensions": [".desktop", ".part", ".crdownload", ".tmp", ".download"],
+    "ignore_names": [".DS_Store", "Thumbs.db", "desktop.ini"]
+  },
+  "profiles": [
+    {
+      "id": "downloads",
+      "name": "Downloads",
+      "path": "~/Downloads",
+      "enabled": true,
+      "description": "Sort loose top-level downloads by type.",
+      "rules": [
+        {
+          "id": "dl_images",
+          "name": "Images",
+          "destination": "_Sorted/Images",
+          "extensions": [".jpg", ".jpeg", ".png", ".gif", ".webp", ".svg", ".bmp", ".ico", ".heic", ".avif", ".tiff"],
+          "enabled": true
+        },
+        {
+          "id": "dl_videos",
+          "name": "Videos",
+          "destination": "_Sorted/Videos",
+          "extensions": [".mp4", ".mkv", ".mov", ".avi", ".webm", ".m4v", ".wmv", ".flv"],
+          "enabled": true
+        },
+        {
+          "id": "dl_documents",
+          "name": "Documents",
+          "destination": "_Sorted/Documents",
+          "extensions": [".pdf", ".doc", ".docx", ".txt", ".md", ".rtf", ".odt", ".xls", ".xlsx", ".csv", ".ppt", ".pptx", ".epub"],
+          "enabled": true
+        },
+        {
+          "id": "dl_archives",
+          "name": "Archives",
+          "destination": "_Sorted/Archives",
+          "extensions": [".zip", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".7z", ".rar", ".zst"],
+          "enabled": true
+        },
+        {
+          "id": "dl_installers",
+          "name": "Installers",
+          "destination": "_Sorted/Installers",
+          "extensions": [".deb", ".rpm", ".appimage", ".flatpakref", ".iso", ".img", ".dmg", ".exe", ".msi"],
+          "enabled": true
+        },
+        {
+          "id": "dl_code",
+          "name": "Code & Scripts",
+          "destination": "_Sorted/Code",
+          "extensions": [".py", ".js", ".ts", ".sh", ".json", ".yaml", ".yml", ".toml", ".xml", ".html", ".css", ".sql"],
+          "enabled": true
+        },
+        {
+          "id": "dl_audio",
+          "name": "Audio",
+          "destination": "_Sorted/Audio",
+          "extensions": [".mp3", ".wav", ".flac", ".ogg", ".m4a", ".aac", ".opus"],
+          "enabled": true
+        }
+      ]
+    },
+    {
+      "id": "pictures",
+      "name": "Pictures",
+      "path": "~/Pictures",
+      "enabled": true,
+      "description": "Route obvious camera shots and screenshots; sweep the rest to a staging folder.",
+      "rules": [
+        {
+          "id": "pic_screenshots",
+          "name": "Screenshots",
+          "destination": "Screenshots",
+          "filename_regex": "^(screenshot|screencast|capture|screen[_ -]?shot)",
+          "extensions": [".png", ".jpg", ".jpeg", ".webp"],
+          "enabled": true
+        },
+        {
+          "id": "pic_camera",
+          "name": "Camera Shots",
+          "destination": "Camera Shots",
+          "filename_regex": "^((IMG|PXL|DSC|DCIM|MVIMG)_\\d|\\d{8}_\\d{6})",
+          "extensions": [".jpg", ".jpeg", ".png", ".heic", ".webp"],
+          "enabled": true
+        },
+        {
+          "id": "pic_staging",
+          "name": "Unsorted Images → ToSort",
+          "destination": "ToSort",
+          "extensions": [".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".heic", ".avif"],
+          "enabled": false
+        }
+      ]
+    }
+  ],
+  "visual_sources": [
+    {
+      "id": "pictures_loose",
+      "name": "Pictures (Loose)",
+      "source_path": "~/Pictures",
+      "destination_root": "~/Pictures",
+      "pinned_folders": ["Camera Shots", "Screenshots"]
+    }
+  ]
+}
