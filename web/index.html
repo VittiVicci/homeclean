@@ -87,22 +87,58 @@
 
     <!-- TAB 2: VISUAL SORTER -->
     <section id="tab-visual" class="panel">
-      <div class="section-header visual-header">
-        <div class="visual-source-picker">
-          <label for="visual-source-select" class="label-sm">Folder to sort</label>
-          <select id="visual-source-select" class="select"></select>
+      <!-- Drill-in Folder Navigation Bar -->
+      <div class="card browser-bar">
+        <div class="browser-top">
+          <div id="visual-root-pills" class="root-pills"></div>
+          <div class="quick-jump-wrap">
+            <label for="visual-source-select" class="muted" style="font-size:12px;">Quick jump:</label>
+            <select id="visual-source-select" class="select select-sm"></select>
+          </div>
         </div>
 
+        <div class="breadcrumb-row">
+          <button id="btn-folder-up" class="btn btn-ghost btn-sm" title="Go to parent folder">↑ Up</button>
+          <div id="visual-breadcrumbs" class="breadcrumbs"></div>
+        </div>
+
+        <div id="subfolder-browser" class="subfolder-browser hidden">
+          <div class="subfolder-head">
+            <button id="btn-toggle-subfolders" class="btn-link">
+              <span id="subfolder-toggle-label">Subfolders (0)</span>
+            </button>
+            <div class="subfolder-controls">
+              <input id="subfolder-filter" class="input input-xs" type="search" placeholder="Filter subfolders..." />
+              <select id="subfolder-sort" class="select select-xs" title="Sort subfolders">
+                <option value="count">Most files</option>
+                <option value="size">Largest size</option>
+                <option value="name">Name A–Z</option>
+              </select>
+            </div>
+          </div>
+          <div id="subfolder-strip" class="subfolder-strip"></div>
+        </div>
+      </div>
+
+      <div class="visual-toolbar">
         <div class="visual-controls">
           <input id="visual-search" class="input" type="search" placeholder="Filter filename..." />
+          <select id="visual-sort" class="select" title="Sort files">
+            <option value="name">Name A–Z</option>
+            <option value="newest">Newest first</option>
+            <option value="oldest">Oldest first</option>
+            <option value="largest">Largest first</option>
+            <option value="smallest">Smallest first</option>
+          </select>
           <label class="checkbox-inline">
             <input type="checkbox" id="visual-include-all" />
             <span>Show non-media</span>
           </label>
-          <div class="segmented">
-            <button id="btn-mode-grid" class="seg-btn active">Grid</button>
-            <button id="btn-mode-speed" class="seg-btn">Speed-Sort</button>
-          </div>
+        </div>
+
+        <div class="segmented">
+          <button id="btn-mode-grid" class="seg-btn active">Grid</button>
+          <button id="btn-mode-speed" class="seg-btn">Speed-Sort</button>
         </div>
       </div>
 
@@ -116,12 +152,15 @@
                 <span id="visual-selected-label" class="pill pill-accent hidden">0 selected</span>
               </div>
               <div class="selection-actions">
-                <button id="btn-select-all-visual" class="btn btn-ghost btn-sm">Select All</button>
+                <button id="btn-select-all-visual" class="btn btn-ghost btn-sm">Select Loaded</button>
                 <button id="btn-clear-selection" class="btn btn-ghost btn-sm">Clear</button>
               </div>
             </div>
             <p class="hint-line">Tip: Click to select, <strong>Shift+Click</strong> for a range, then click any destination folder on the right.</p>
             <div id="visual-grid" class="thumb-grid"></div>
+            <div id="visual-load-more-wrap" class="load-more-wrap hidden">
+              <button id="btn-load-more" class="btn btn-secondary">Load More</button>
+            </div>
           </div>
 
           <!-- SPEED-SORT MODE -->
@@ -147,6 +186,14 @@
         <aside class="dest-sidebar card">
           <div class="dest-header">
             <h3>Move To Folder</h3>
+            <div class="dest-mode-bar">
+              <div class="segmented segmented-sm">
+                <button id="btn-dest-current" class="seg-btn" title="Move into subfolders of the current folder">This folder</button>
+                <button id="btn-dest-parent" class="seg-btn" title="Move into sibling folders of the parent directory">Parent</button>
+                <button id="btn-dest-other" class="seg-btn" title="Move into folders under another home root">Other</button>
+              </div>
+              <select id="dest-other-root" class="select select-xs hidden" title="Pick destination home root"></select>
+            </div>
             <span id="dest-root-label" class="muted small-path"></span>
           </div>
           <div class="dest-tools">

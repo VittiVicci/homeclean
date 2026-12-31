@@ -49,8 +49,8 @@ def list_loose_files(
     return results
 
 
-def list_subfolders(folder: Path) -> list[dict[str, Any]]:
-    """Return non-hidden direct subdirectories of folder with loose item counts."""
+def list_subfolders(folder: Path, sort_by: str = "name") -> list[dict[str, Any]]:
+    """Return non-hidden direct subdirectories of folder with loose file counts and sizes."""
     if not folder.is_dir():
         return []
 
@@ -62,23 +62,41 @@ def list_subfolders(folder: Path) -> list[dict[str, Any]]:
                     continue
                 if not entry.is_dir(follow_symlinks=False):
                     continue
-                item_count = 0
+                file_count = 0
+                subdir_count = 0
+                total_bytes = 0
                 try:
                     with os.scandir(entry.path) as sub_it:
                         for sub in sub_it:
-                            if not is_hidden_name(sub.name):
-                                item_count += 1
+                            if is_hidden_name(sub.name) or sub.is_symlink():
+                                continue
+                            if sub.is_dir(follow_symlinks=False):
+                                subdir_count += 1
+                            elif sub.is_file(follow_symlinks=False):
+                                file_count += 1
+                                try:
+                                    total_bytes += sub.stat(follow_symlinks=False).st_size
+                                except OSError:
+                                    pass
                 except OSError:
                     pass
                 subdirs.append({
                     "name": entry.name,
                     "path": entry.path,
-                    "item_count": item_count,
+                    "file_count": file_count,
+                    "subdir_count": subdir_count,
+                    "item_count": file_count + subdir_count,
+                    "total_bytes": total_bytes,
                 })
     except OSError:
         return []
 
-    subdirs.sort(key=lambda d: d["name"].lower())
+    if sort_by == "count":
+        subdirs.sort(key=lambda d: (-d["file_count"], -d["item_count"], d["name"].lower()))
+    elif sort_by == "size":
+        subdirs.sort(key=lambda d: (-d["total_bytes"], -d["file_count"], d["name"].lower()))
+    else:
+        subdirs.sort(key=lambda d: d["name"].lower())
     return subdirs
 
 

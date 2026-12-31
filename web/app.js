@@ -7,8 +7,18 @@ const state = {
   ruleOverrides: {},
 
   visualSources: [],
-  visualSourceId: null,
+  visualRoots: [],
+  visualCurrentPath: null,
+  visualParentPath: null,
+  visualBreadcrumbs: [],
+  visualSubfolders: [],
+  visualSubfoldersOpen: true,
+  visualDestMode: "auto", // "auto" | "current" | "parent" | "other"
+  visualDestRoot: null,
   visualItems: [],
+  visualTotalCount: 0,
+  visualHasMore: false,
+  visualPageSize: 120,
   visualDestinations: [],
   visualPinned: [],
   visualSelected: new Set(),
@@ -16,6 +26,7 @@ const state = {
   visualMode: "grid", // "grid" | "speed"
   speedIndex: 0,
   lastVisualRunId: null,
+  searchTimer: null,
 };
 
 const $ = (sel) => document.querySelector(sel);
@@ -93,10 +104,14 @@ function switchTab(tabName) {
   $$(".tab").forEach((t) => t.classList.toggle("active", t.dataset.tab === tabName));
   $$(".panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${tabName}`));
 
-  if (tabName === "visual" && !state.visualSourceId && state.visualSources.length) {
-    state.visualSourceId = state.visualSources[0].id;
-    $("#visual-source-select").value = state.visualSourceId;
-    loadVisualSource();
+  if (tabName === "visual" && !state.visualCurrentPath) {
+    const initialPath =
+      state.visualSources[0]?.source_path ||
+      state.overview?.profiles?.[0]?.path ||
+      null;
+    if (initialPath) {
+      openVisualFolder(initialPath);
+    }
   } else if (tabName === "history") {
     loadHistory();
   }
@@ -149,7 +164,10 @@ function renderProfileCards() {
           </div>
           <div class="profile-footer">
             <span class="muted" style="font-size:12px;">${p.rules.filter((r) => r.enabled).length}/${p.rules.length} rules on</span>
-            <button class="btn btn-secondary btn-sm btn-preview-profile" data-id="${esc(p.id)}">Preview Sort</button>
+            <div style="display:flex;gap:6px;">
+              <button class="btn btn-ghost btn-sm btn-browse-profile" data-path="${esc(p.path)}">Browse</button>
+              <button class="btn btn-secondary btn-sm btn-preview-profile" data-id="${esc(p.id)}">Preview Sort</button>
+            </div>
           </div>
         </div>
       `;
@@ -162,6 +180,13 @@ function renderProfileCards() {
       state.ruleOverrides = {};
       renderProfileCards();
       loadPlan(btn.dataset.id);
+    });
+  });
+
+  wrap.querySelectorAll(".btn-browse-profile").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      switchTab("visual");
+      openVisualFolder(btn.dataset.path);
     });
   });
 
@@ -345,16 +370,17 @@ async function applySelectedPlan() {
   }
 }
 
-/* ---------------- VISUAL SORTER ---------------- */
+/* ---------------- VISUAL SORTER & FOLDER BROWSER ---------------- */
 
 function populateSelects() {
   const visSel = $("#visual-source-select");
-  const prevVis = visSel.value;
-  visSel.innerHTML = state.visualSources
-    .map((s) => `<option value="${esc(s.id)}">${esc(s.name)} (${s.media_count} media)</option>`)
-    .join("");
-  if (prevVis && state.visualSources.some((s) => s.id === prevVis)) {
-    visSel.value = prevVis;
+  visSel.innerHTML =
+    `<option value="">— Shortcuts —</option>` +
+    state.visualSources
+      .map((s) => `<option value="${esc(s.source_path)}">${esc(s.name)} (${s.media_count})</option>`)
+      .join("");
+  if (state.visualCurrentPath && state.visualSources.some((s) => s.source_path === state.visualCurrentPath)) {
+    visSel.value = state.visualCurrentPath;
   }
 
   const audSel = $("#audit-profile-select");
@@ -366,35 +392,202 @@ function populateSelects() {
   if (prevAud) audSel.value = prevAud;
 }
 
-async function loadVisualSource() {
-  const sourceId = $("#visual-source-select").value;
-  if (!sourceId) return;
-  state.visualSourceId = sourceId;
-  const includeAll = $("#visual-include-all").checked ? "1" : "0";
-
-  const data = await api(`/api/visual/list?source_id=${encodeURIComponent(sourceId)}&include_all=${includeAll}`);
-  state.visualItems = data.items || [];
-  state.visualDestinations = data.destinations || [];
-  state.visualPinned = data.source?.pinned_folders || [];
+function openVisualFolder(folderPath, { preserveDest = false } = {}) {
+  state.visualCurrentPath = folderPath;
+  if (!preserveDest) {
+    state.visualDestMode = "auto";
+    state.visualDestRoot = null;
+  }
+  state.speedIndex = 0;
   state.visualSelected.clear();
   state.lastClickedIndex = null;
-  state.speedIndex = Math.min(state.speedIndex, Math.max(0, state.visualItems.length - 1));
+  $("#subfolder-filter").value = "";
+  return loadVisualFolder({ append: false });
+}
 
-  $("#dest-root-label").textContent = data.source?.destination_root || "";
+async function loadVisualFolder({ append = false } = {}) {
+  if (!state.visualCurrentPath) return;
+
+  const offset = append ? state.visualItems.length : 0;
+  const params = new URLSearchParams({
+    path: state.visualCurrentPath,
+    include_all: $("#visual-include-all").checked ? "1" : "0",
+    sort: $("#visual-sort").value || "name",
+    sub_sort: $("#subfolder-sort").value || "count",
+    search: $("#visual-search").value.trim(),
+    offset: String(offset),
+    limit: String(state.visualPageSize),
+  });
+
+  if (state.visualDestMode !== "auto" && state.visualDestRoot) {
+    params.set("dest_root", state.visualDestRoot);
+  }
+
+  const data = await api(`/api/visual/list?${params.toString()}`);
+  const src = data.source || {};
+
+  state.visualCurrentPath = src.source_path || state.visualCurrentPath;
+  state.visualParentPath = src.parent_path || null;
+  state.visualBreadcrumbs = src.breadcrumbs || [];
+  state.visualRoots = data.roots || [];
+  state.visualSubfolders = data.subfolders || [];
+  state.visualDestinations = data.destinations || [];
+  state.visualPinned = src.pinned_folders || [];
+  state.visualDestRoot = src.destination_root || state.visualCurrentPath;
+  state.visualTotalCount = data.total_count ?? (data.items || []).length;
+  state.visualHasMore = Boolean(data.has_more);
+
+  // Sync visualDestMode to whatever backend resolved when in "auto"
+  if (state.visualDestMode === "auto") {
+    if (state.visualDestRoot === state.visualCurrentPath) {
+      state.visualDestMode = "current";
+    } else if (state.visualParentPath && state.visualDestRoot === state.visualParentPath) {
+      state.visualDestMode = "parent";
+    } else {
+      state.visualDestMode = "other";
+    }
+  }
+
+  if (append) {
+    state.visualItems = state.visualItems.concat(data.items || []);
+  } else {
+    state.visualItems = data.items || [];
+    state.visualSelected.clear();
+    state.lastClickedIndex = null;
+    state.speedIndex = Math.min(state.speedIndex, Math.max(0, state.visualItems.length - 1));
+  }
+
+  // Sync quick-jump dropdown if current path matches a shortcut
+  const visSel = $("#visual-source-select");
+  visSel.value = state.visualSources.some((s) => s.source_path === state.visualCurrentPath)
+    ? state.visualCurrentPath
+    : "";
+
+  renderFolderBrowser();
+  renderDestModeControls();
   renderVisualDestinations();
   renderVisualContent();
 }
 
-function getFilteredVisualItems() {
-  const q = $("#visual-search").value.trim().toLowerCase();
-  if (!q) return state.visualItems;
-  return state.visualItems.filter((it) => it.name.toLowerCase().includes(q));
+function renderFolderBrowser() {
+  // Top root pills
+  const activeRootPath = state.visualBreadcrumbs[0]?.path || "";
+  $("#visual-root-pills").innerHTML = state.visualRoots
+    .map((r) => {
+      const active = r.path === activeRootPath ? "active" : "";
+      return `<button class="root-pill ${active}" data-path="${esc(r.path)}">${esc(r.name)}</button>`;
+    })
+    .join("");
+
+  $$("#visual-root-pills .root-pill").forEach((btn) => {
+    btn.addEventListener("click", () => openVisualFolder(btn.dataset.path));
+  });
+
+  // Up button & breadcrumbs
+  const upBtn = $("#btn-folder-up");
+  upBtn.disabled = !state.visualParentPath;
+
+  $("#visual-breadcrumbs").innerHTML = state.visualBreadcrumbs
+    .map((c, idx) => {
+      const isLast = idx === state.visualBreadcrumbs.length - 1;
+      const sep = idx > 0 ? `<span class="crumb-sep">›</span>` : "";
+      return `${sep}<button class="crumb-btn ${isLast ? "current" : ""}" data-path="${esc(c.path)}">${esc(c.name)}</button>`;
+    })
+    .join("");
+
+  $$("#visual-breadcrumbs .crumb-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (btn.dataset.path !== state.visualCurrentPath) {
+        openVisualFolder(btn.dataset.path);
+      }
+    });
+  });
+
+  // Subfolder strip
+  const box = $("#subfolder-browser");
+  if (!state.visualSubfolders.length) {
+    box.classList.add("hidden");
+    return;
+  }
+
+  box.classList.remove("hidden");
+  renderSubfolderStrip();
+}
+
+function renderSubfolderStrip() {
+  const q = $("#subfolder-filter").value.trim().toLowerCase();
+  const subs = q
+    ? state.visualSubfolders.filter((d) => d.name.toLowerCase().includes(q))
+    : state.visualSubfolders;
+
+  $("#subfolder-toggle-label").textContent = `${state.visualSubfoldersOpen ? "▾" : "▸"} Subfolders (${state.visualSubfolders.length})`;
+  const strip = $("#subfolder-strip");
+  strip.classList.toggle("hidden", !state.visualSubfoldersOpen);
+
+  if (!state.visualSubfoldersOpen) return;
+
+  if (!subs.length) {
+    strip.innerHTML = `<div class="muted" style="font-size:12px;padding:4px;">No matching subfolders.</div>`;
+    return;
+  }
+
+  strip.innerHTML = subs
+    .map((d) => {
+      const subText = d.subdir_count ? ` · ${d.subdir_count} dir${d.subdir_count === 1 ? "" : "s"}` : "";
+      const sizeText = d.total_bytes ? ` · ${fmtBytes(d.total_bytes)}` : "";
+      return `
+        <button class="subfolder-chip" data-path="${esc(d.path)}" title="Open ${esc(d.name)}">
+          <span class="subfolder-chip-name">${esc(d.name)}</span>
+          <span class="subfolder-chip-meta">${d.file_count} file${d.file_count === 1 ? "" : "s"}${subText}${sizeText}</span>
+        </button>
+      `;
+    })
+    .join("");
+
+  strip.querySelectorAll(".subfolder-chip").forEach((btn) => {
+    btn.addEventListener("click", () => openVisualFolder(btn.dataset.path));
+  });
+}
+
+function renderDestModeControls() {
+  $("#btn-dest-current").classList.toggle("active", state.visualDestMode === "current");
+  $("#btn-dest-parent").classList.toggle("active", state.visualDestMode === "parent");
+  $("#btn-dest-other").classList.toggle("active", state.visualDestMode === "other");
+  $("#btn-dest-parent").disabled = !state.visualParentPath;
+
+  const otherSel = $("#dest-other-root");
+  otherSel.innerHTML = state.visualRoots
+    .map((r) => `<option value="${esc(r.path)}">${esc(r.name)} (${esc(r.path)})</option>`)
+    .join("");
+  if (state.visualDestMode === "other") {
+    otherSel.classList.remove("hidden");
+    if (state.visualRoots.some((r) => r.path === state.visualDestRoot)) {
+      otherSel.value = state.visualDestRoot;
+    }
+  } else {
+    otherSel.classList.add("hidden");
+  }
+
+  $("#dest-root-label").textContent = state.visualDestRoot || "";
 }
 
 function renderVisualContent() {
-  const items = getFilteredVisualItems();
-  $("#visual-count-label").textContent = `${items.length} item${items.length === 1 ? "" : "s"}`;
+  const items = state.visualItems;
+  const countText =
+    state.visualTotalCount > items.length
+      ? `Showing ${items.length} of ${state.visualTotalCount} items`
+      : `${state.visualTotalCount} item${state.visualTotalCount === 1 ? "" : "s"}`;
+  $("#visual-count-label").textContent = countText;
   updateSelectionBadge();
+
+  const loadMoreWrap = $("#visual-load-more-wrap");
+  if (state.visualMode === "grid" && state.visualHasMore) {
+    loadMoreWrap.classList.remove("hidden");
+    const remaining = state.visualTotalCount - items.length;
+    $("#btn-load-more").textContent = `Load More (${remaining} remaining)`;
+  } else {
+    loadMoreWrap.classList.add("hidden");
+  }
 
   if (state.visualMode === "grid") {
     $("#visual-grid-view").classList.remove("hidden");
@@ -491,9 +684,14 @@ function renderSpeedSort(items) {
 
   const item = items[state.speedIndex];
   const dims = item.dimensions ? `${item.dimensions[0]}×${item.dimensions[1]} · ` : "";
-  $("#speed-counter").textContent = `${state.speedIndex + 1} / ${items.length}`;
+  $("#speed-counter").textContent = `${state.speedIndex + 1} / ${state.visualTotalCount}`;
   $("#speed-filename").textContent = item.name;
   $("#speed-meta").textContent = `${dims}${fmtBytes(item.size)} · ${fmtDate(item.mtime)}`;
+
+  // Pre-fetch next batch in Speed-Sort when nearing end of loaded items
+  if (state.visualHasMore && state.speedIndex >= items.length - 5) {
+    loadVisualFolder({ append: true });
+  }
 
   const mediaUrl = `/api/media?path=${encodeURIComponent(item.path)}`;
   if (item.kind === "video") {
@@ -567,7 +765,7 @@ function renderVisualDestinations() {
 }
 
 async function moveVisualToFolder(destPath, destName) {
-  const items = getFilteredVisualItems();
+  const items = state.visualItems;
   let filesToMove = [];
 
   if (state.visualMode === "speed") {
@@ -592,7 +790,7 @@ async function moveVisualToFolder(destPath, destName) {
       type: "success",
       undoRunId: receipt.run_id,
     });
-    await loadVisualSource();
+    await loadVisualFolder({ append: false });
     await loadOverview();
   } catch (err) {
     toast(err.message, { type: "error" });
@@ -602,7 +800,7 @@ async function moveVisualToFolder(destPath, destName) {
 async function createNewVisualFolder() {
   const input = $("#new-folder-input");
   const name = input.value.trim();
-  const parentDir = $("#dest-root-label").textContent.trim();
+  const parentDir = state.visualDestRoot || $("#dest-root-label").textContent.trim();
   if (!name || !parentDir) return;
 
   try {
@@ -612,7 +810,7 @@ async function createNewVisualFolder() {
     });
     input.value = "";
     toast(`Created folder "${res.name}"`, { type: "success" });
-    await loadVisualSource();
+    await loadVisualFolder({ append: false });
   } catch (err) {
     toast(err.message, { type: "error" });
   }
@@ -841,7 +1039,7 @@ async function performUndo(runId) {
     toast(`Restored ${res.restored} file(s).`, { type: "success" });
     await loadOverview();
     if ($("#tab-visual").classList.contains("active")) {
-      await loadVisualSource();
+      await loadVisualFolder({ append: false });
     }
   } catch (err) {
     toast(err.message, { type: "error" });
@@ -855,7 +1053,7 @@ function initEvents() {
 
   $("#btn-refresh").addEventListener("click", async () => {
     await loadOverview();
-    if ($("#tab-visual").classList.contains("active")) await loadVisualSource();
+    if ($("#tab-visual").classList.contains("active")) await loadVisualFolder({ append: false });
     toast("Refreshed folder scan.");
   });
 
@@ -885,14 +1083,69 @@ function initEvents() {
 
   $("#btn-apply-plan").addEventListener("click", applySelectedPlan);
 
-  // Visual sorter events
-  $("#visual-source-select").addEventListener("change", () => {
-    state.speedIndex = 0;
-    loadVisualSource();
+  // Visual sorter & folder browser events
+  $("#visual-source-select").addEventListener("change", (e) => {
+    if (e.target.value) openVisualFolder(e.target.value);
   });
-  $("#visual-include-all").addEventListener("change", loadVisualSource);
-  $("#visual-search").addEventListener("input", renderVisualContent);
+
+  $("#btn-folder-up").addEventListener("click", () => {
+    if (state.visualParentPath) openVisualFolder(state.visualParentPath);
+  });
+
+  $("#btn-toggle-subfolders").addEventListener("click", () => {
+    state.visualSubfoldersOpen = !state.visualSubfoldersOpen;
+    renderSubfolderStrip();
+  });
+
+  $("#subfolder-filter").addEventListener("input", renderSubfolderStrip);
+  $("#subfolder-sort").addEventListener("change", () => loadVisualFolder({ append: false }));
+
+  $("#visual-include-all").addEventListener("change", () => loadVisualFolder({ append: false }));
+  $("#visual-sort").addEventListener("change", () => {
+    state.speedIndex = 0;
+    loadVisualFolder({ append: false });
+  });
+  $("#visual-search").addEventListener("input", () => {
+    clearTimeout(state.searchTimer);
+    state.searchTimer = setTimeout(() => {
+      state.speedIndex = 0;
+      loadVisualFolder({ append: false });
+    }, 180);
+  });
+
+  $("#btn-load-more").addEventListener("click", () => loadVisualFolder({ append: true }));
   $("#dest-search").addEventListener("input", renderVisualDestinations);
+
+  // 3-way Destination Root Switcher
+  $("#btn-dest-current").addEventListener("click", () => {
+    state.visualDestMode = "current";
+    state.visualDestRoot = state.visualCurrentPath;
+    loadVisualFolder({ append: false });
+  });
+
+  $("#btn-dest-parent").addEventListener("click", () => {
+    if (!state.visualParentPath) return;
+    state.visualDestMode = "parent";
+    state.visualDestRoot = state.visualParentPath;
+    loadVisualFolder({ append: false });
+  });
+
+  $("#btn-dest-other").addEventListener("click", () => {
+    state.visualDestMode = "other";
+    const other =
+      state.visualRoots.find((r) => r.path !== state.visualCurrentPath && r.path !== state.visualBreadcrumbs[0]?.path) ||
+      state.visualRoots[0];
+    if (other) {
+      state.visualDestRoot = other.path;
+      loadVisualFolder({ append: false });
+    }
+  });
+
+  $("#dest-other-root").addEventListener("change", (e) => {
+    state.visualDestMode = "other";
+    state.visualDestRoot = e.target.value;
+    loadVisualFolder({ append: false });
+  });
 
   $("#btn-mode-grid").addEventListener("click", () => {
     state.visualMode = "grid";
@@ -909,7 +1162,7 @@ function initEvents() {
   });
 
   $("#btn-select-all-visual").addEventListener("click", () => {
-    getFilteredVisualItems().forEach((it) => state.visualSelected.add(it.path));
+    state.visualItems.forEach((it) => state.visualSelected.add(it.path));
     renderVisualContent();
   });
 

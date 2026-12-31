@@ -139,6 +139,8 @@ class HomecleanHandler(BaseHTTPRequestHandler):
                 self._handle_visual_sources()
             elif route == "/api/visual/list":
                 self._handle_visual_list(query)
+            elif route == "/api/browse":
+                self._handle_browse(query)
             elif route == "/api/audit":
                 self._handle_audit(query)
             elif route == "/api/thumb":
@@ -300,30 +302,194 @@ class HomecleanHandler(BaseHTTPRequestHandler):
         cfg = self.server.get_config()
         self._send_json({"sources": self._build_visual_sources_list(cfg)})
 
-    def _handle_visual_list(self, query: dict[str, list[str]]) -> None:
-        cfg = self.server.get_config()
-        source_id = query.get("source_id", [""])[0]
-        include_all = query.get("include_all", ["0"])[0] == "1"
+    def _build_breadcrumbs(self, target: Path, cfg: dict[str, Any]) -> tuple[list[dict[str, str]], Path | None, str]:
+        """Return (breadcrumbs, parent_path_within_roots, owning_root_name)."""
+        resolved = target.resolve()
+        owning_root: Path | None = None
+        owning_name = resolved.name
 
-        matches = [s for s in cfg.get("visual_sources", []) if s["id"] == source_id]
-        if not matches:
-            self._send_json({"error": "Visual source not found."}, status=404)
+        for profile in cfg.get("profiles", []):
+            p_root = expand_path(profile["path"])
+            try:
+                resolved.relative_to(p_root)
+                if owning_root is None or len(str(p_root)) > len(str(owning_root)):
+                    owning_root = p_root
+                    owning_name = profile["name"]
+            except ValueError:
+                continue
+
+        if owning_root is None:
+            for root in get_allowed_roots(cfg):
+                try:
+                    resolved.relative_to(root)
+                    owning_root = root
+                    owning_name = root.name
+                    break
+                except ValueError:
+                    continue
+
+        if owning_root is None:
+            return [{"name": resolved.name, "path": str(resolved)}], None, resolved.name
+
+        crumbs = [{"name": owning_name, "path": str(owning_root)}]
+        rel = resolved.relative_to(owning_root)
+        cur = owning_root
+        for part in rel.parts:
+            cur = cur / part
+            crumbs.append({"name": part, "path": str(cur)})
+
+        parent_path = resolved.parent if resolved != owning_root else None
+        return crumbs, parent_path, owning_name
+
+    def _build_root_options(self, cfg: dict[str, Any]) -> list[dict[str, Any]]:
+        roots: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for profile in cfg.get("profiles", []):
+            p = expand_path(profile["path"])
+            key = str(p)
+            if key in seen:
+                continue
+            seen.add(key)
+            roots.append({
+                "id": profile["id"],
+                "name": profile["name"],
+                "path": key,
+                "exists": p.is_dir(),
+            })
+        return roots
+
+    def _handle_browse(self, query: dict[str, list[str]]) -> None:
+        cfg = self.server.get_config()
+        allowed = get_allowed_roots(cfg)
+        raw_path = query.get("path", [""])[0]
+        sub_sort = query.get("sub_sort", ["count"])[0]
+
+        if not raw_path:
+            roots = self._build_root_options(cfg)
+            if not roots:
+                self._send_json({"error": "No configured folders."}, status=404)
+                return
+            target = Path(roots[0]["path"])
+        else:
+            target = Path(raw_path).expanduser().resolve()
+
+        if not target.is_dir() or not is_within_allowed_roots(target, allowed):
+            self._send_json({"error": "Directory not found or outside allowed roots."}, status=403)
             return
 
-        src_cfg = matches[0]
-        src_path = expand_path(src_cfg["source_path"])
-        dest_root = expand_path(src_cfg.get("destination_root") or src_cfg["source_path"])
+        settings = cfg.get("settings", {})
+        files = list_loose_files(
+            target,
+            set(settings.get("ignore_extensions", [])),
+            set(settings.get("ignore_names", [])),
+        )
+        loose_bytes = 0
+        for f in files:
+            try:
+                loose_bytes += f.stat(follow_symlinks=False).st_size
+            except OSError:
+                pass
+
+        crumbs, parent_path, root_name = self._build_breadcrumbs(target, cfg)
+        subdirs = list_subfolders(target, sort_by=sub_sort)
+        self._send_json({
+            "path": str(target),
+            "name": target.name,
+            "root_name": root_name,
+            "parent_path": str(parent_path) if parent_path else None,
+            "breadcrumbs": crumbs,
+            "roots": self._build_root_options(cfg),
+            "subfolders": subdirs,
+            "loose_count": len(files),
+            "loose_bytes": loose_bytes,
+        })
+
+    def _handle_visual_list(self, query: dict[str, list[str]]) -> None:
+        cfg = self.server.get_config()
+        allowed = get_allowed_roots(cfg)
+        source_id = query.get("source_id", [""])[0]
+        raw_path = query.get("path", [""])[0]
+        raw_dest_root = query.get("dest_root", [""])[0]
+        include_all = query.get("include_all", ["0"])[0] == "1"
+        sort_by = query.get("sort", ["name"])[0]
+        sub_sort = query.get("sub_sort", ["count"])[0]
+        search_q = query.get("search", [""])[0].strip().lower()
+        offset = max(0, int(query.get("offset", ["0"])[0] or 0))
+        limit = max(1, min(int(query.get("limit", ["120"])[0] or 120), 500))
+
+        src_cfg: dict[str, Any] | None = None
+        if raw_path:
+            src_path = Path(raw_path).expanduser().resolve()
+            if not src_path.is_dir() or not is_within_allowed_roots(src_path, allowed):
+                self._send_json({"error": "Folder not found or outside allowed roots."}, status=403)
+                return
+            # Match a configured visual source if one points to this path (for pinned folders & smart defaults)
+            for s in cfg.get("visual_sources", []):
+                if expand_path(s["source_path"]) == src_path:
+                    src_cfg = s
+                    break
+        else:
+            matches = [s for s in cfg.get("visual_sources", []) if s["id"] == source_id]
+            if not matches:
+                self._send_json({"error": "Visual source not found."}, status=404)
+                return
+            src_cfg = matches[0]
+            src_path = expand_path(src_cfg["source_path"])
+
+        crumbs, parent_path, root_name = self._build_breadcrumbs(src_path, cfg)
+
+        # Resolve destination root
+        if raw_dest_root:
+            dest_root = Path(raw_dest_root).expanduser().resolve()
+            if not dest_root.is_dir() or not is_within_allowed_roots(dest_root, allowed):
+                self._send_json({"error": "Destination root outside allowed roots."}, status=403)
+                return
+        elif src_cfg and src_cfg.get("destination_root"):
+            dest_root = expand_path(src_cfg["destination_root"])
+        else:
+            # Smart default: if this folder has its own subfolders, sort inside it; else if it has a parent in roots, use parent
+            own_subs = list_subfolders(src_path)
+            if own_subs:
+                dest_root = src_path
+            elif parent_path:
+                dest_root = parent_path
+            else:
+                dest_root = src_path
+
         settings = cfg.get("settings", {})
         ign_ext = set(settings.get("ignore_extensions", []))
         ign_names = set(settings.get("ignore_names", []))
 
         files = list_loose_files(src_path, ign_ext, ign_names)
-        items: list[dict[str, Any]] = []
+        records: list[tuple[Path, str, int, float]] = []
         for f in files:
+            if search_q and search_q not in f.name.lower():
+                continue
             kind = classify_media_kind(f)
             if not include_all and kind not in {"image", "video"}:
                 continue
-            st = f.stat(follow_symlinks=False)
+            try:
+                st = f.stat(follow_symlinks=False)
+                records.append((f, kind, st.st_size, st.st_mtime))
+            except OSError:
+                continue
+
+        if sort_by == "newest":
+            records.sort(key=lambda r: (-r[3], r[0].name.lower()))
+        elif sort_by == "oldest":
+            records.sort(key=lambda r: (r[3], r[0].name.lower()))
+        elif sort_by == "largest":
+            records.sort(key=lambda r: (-r[2], r[0].name.lower()))
+        elif sort_by == "smallest":
+            records.sort(key=lambda r: (r[2], r[0].name.lower()))
+        else:
+            records.sort(key=lambda r: r[0].name.lower())
+
+        total_count = len(records)
+        page = records[offset : offset + limit]
+
+        items: list[dict[str, Any]] = []
+        for f, kind, size, mtime in page:
             dims = None
             if kind == "image" and f.suffix.lower() != ".svg":
                 dims = get_image_dimensions(f)
@@ -332,26 +498,44 @@ class HomecleanHandler(BaseHTTPRequestHandler):
                 "name": f.name,
                 "ext": f.suffix.lower() or "(none)",
                 "kind": kind,
-                "size": st.st_size,
-                "mtime": st.st_mtime,
+                "size": size,
+                "mtime": mtime,
                 "dimensions": list(dims) if dims else None,
             })
 
-        # Sort newest first or alphabetically; default alphabetical for predictable triage
-        subdirs = list_subfolders(dest_root)
-        # Don't offer the source folder itself as a destination when sorting inside it
-        subdirs = [d for d in subdirs if Path(d["path"]).resolve() != src_path]
+        subfolders = list_subfolders(src_path, sort_by=sub_sort)
+        dest_subdirs = list_subfolders(dest_root, sort_by="name")
+        dest_subdirs = [d for d in dest_subdirs if Path(d["path"]).resolve() != src_path]
+
+        # Pinned folders: use configured pinned_folders when destination root matches, else top busiest folders
+        pinned_folders: list[str] = []
+        if src_cfg and expand_path(src_cfg.get("destination_root") or src_cfg["source_path"]) == dest_root:
+            pinned_folders = list(src_cfg.get("pinned_folders", []))
+        if not pinned_folders:
+            for s in cfg.get("visual_sources", []):
+                if expand_path(s.get("destination_root") or s["source_path"]) == dest_root and s.get("pinned_folders"):
+                    pinned_folders = list(s["pinned_folders"])
+                    break
 
         self._send_json({
             "source": {
-                "id": src_cfg["id"],
-                "name": src_cfg["name"],
+                "id": src_cfg["id"] if src_cfg else "",
+                "name": src_cfg["name"] if src_cfg else src_path.name,
                 "source_path": str(src_path),
                 "destination_root": str(dest_root),
-                "pinned_folders": src_cfg.get("pinned_folders", []),
+                "parent_path": str(parent_path) if parent_path else None,
+                "root_name": root_name,
+                "breadcrumbs": crumbs,
+                "pinned_folders": pinned_folders,
             },
+            "roots": self._build_root_options(cfg),
+            "subfolders": subfolders,
             "items": items,
-            "destinations": subdirs,
+            "total_count": total_count,
+            "offset": offset,
+            "limit": limit,
+            "has_more": (offset + len(items)) < total_count,
+            "destinations": dest_subdirs,
         })
 
     def _handle_visual_move(self, body: dict[str, Any]) -> None:

@@ -7,6 +7,7 @@ import tempfile
 import threading
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -181,6 +182,69 @@ class HomecleanTests(unittest.TestCase):
             with self.assertRaises(urllib.error.HTTPError) as ctx:
                 urllib.request.urlopen(f"http://127.0.0.1:{port}/api/media?path=/etc/passwd")
             self.assertEqual(ctx.exception.code, 403)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_folder_browser_pagination_and_flexible_dest_root(self) -> None:
+        # Put extra files inside nested folders to test drill-in & pagination
+        img_dir = self.dl / "_Sorted" / "Images"
+        for i in range(5):
+            (img_dir / f"sample_{i}.png").write_bytes(PNG_HEADER + b"x" * (i * 100))
+
+        server = HomecleanServer(
+            ("127.0.0.1", 0),
+            config_path=self.cfg_path,
+            data_dir=self.data_dir,
+            cache_dir=self.cache_dir,
+        )
+        port = server.server_address[1]
+        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t.start()
+        try:
+            # Browse Downloads -> verify subfolder counts and breadcrumbs
+            q_dl = urllib.parse.urlencode({"path": str(self.dl), "sub_sort": "count"})
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/browse?{q_dl}") as resp:
+                bdata = json.loads(resp.read().decode("utf-8"))
+                self.assertIsNone(bdata["parent_path"])
+                self.assertEqual(len(bdata["breadcrumbs"]), 1)
+                self.assertGreaterEqual(len(bdata["subfolders"]), 2)
+
+            # Drill into Downloads/_Sorted/Images with destination root = Pictures and pagination limit=2
+            q_vis = urllib.parse.urlencode({
+                "path": str(img_dir),
+                "dest_root": str(self.pics),
+                "sort": "largest",
+                "offset": "0",
+                "limit": "2",
+            })
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/visual/list?{q_vis}") as resp:
+                vdata = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(vdata["total_count"], 5)
+                self.assertEqual(len(vdata["items"]), 2)
+                self.assertTrue(vdata["has_more"])
+                self.assertEqual(vdata["items"][0]["name"], "sample_4.png")
+                self.assertEqual(vdata["source"]["destination_root"], str(self.pics.resolve()))
+                self.assertEqual(len(vdata["source"]["breadcrumbs"]), 3)
+                dest_names = {d["name"] for d in vdata["destinations"]}
+                self.assertIn("Camera Shots", dest_names)
+
+            # Server-side search across files
+            q_search = urllib.parse.urlencode({"path": str(img_dir), "search": "sample_3"})
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/visual/list?{q_search}") as resp:
+                sdata = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(sdata["total_count"], 1)
+                self.assertEqual(sdata["items"][0]["name"], "sample_3.png")
+
+            # Boundary protection on browse and dest_root
+            for bad_url in [
+                f"http://127.0.0.1:{port}/api/browse?path=/etc",
+                f"http://127.0.0.1:{port}/api/visual/list?path=/etc",
+                f"http://127.0.0.1:{port}/api/visual/list?" + urllib.parse.urlencode({"path": str(img_dir), "dest_root": "/etc"}),
+            ]:
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    urllib.request.urlopen(bad_url)
+                self.assertEqual(ctx.exception.code, 403)
         finally:
             server.shutdown()
             server.server_close()
