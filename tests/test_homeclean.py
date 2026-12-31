@@ -249,6 +249,63 @@ class HomecleanTests(unittest.TestCase):
             server.shutdown()
             server.server_close()
 
+    def test_trash_review_and_fast_jpeg_thumbnails(self) -> None:
+        from PIL import Image
+        from homeclean.detector import get_image_dimensions
+        from homeclean.thumbs import get_or_create_thumbnail
+
+        # Create a real 1200x800 JPEG to exercise header-only dimensions + draft-mode thumbnailing
+        jpg_path = self.pics / "big_photo.jpg"
+        Image.new("RGB", (1200, 800), (40, 120, 200)).save(jpg_path, format="JPEG", quality=85)
+
+        self.assertEqual(get_image_dimensions(jpg_path), (1200, 800))
+        thumb_path, mime = get_or_create_thumbnail(jpg_path, size=260, cache_dir=self.cache_dir)
+        self.assertEqual(mime, "image/jpeg")
+        self.assertIsNotNone(thumb_path)
+        assert thumb_path is not None
+        with Image.open(thumb_path) as t_img:
+            self.assertLessEqual(max(t_img.size), 260)
+
+        # Verify visual list returns trash metadata & moving to _TrashReview works non-destructively
+        server = HomecleanServer(
+            ("127.0.0.1", 0),
+            config_path=self.cfg_path,
+            data_dir=self.data_dir,
+            cache_dir=self.cache_dir,
+        )
+        port = server.server_address[1]
+        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t.start()
+        try:
+            q = urllib.parse.urlencode({"path": str(self.pics)})
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/visual/list?{q}") as resp:
+                vdata = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(vdata["trash"]["name"], "_TrashReview")
+                self.assertEqual(vdata["trash"]["count"], 0)
+                trash_path = vdata["trash"]["path"]
+
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/visual/move",
+                data=json.dumps({"files": [str(jpg_path)], "destination_dir": trash_path}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req) as resp:
+                receipt = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(receipt["move_count"], 1)
+
+            self.assertTrue((Path(trash_path) / "big_photo.jpg").is_file())
+            self.assertFalse(jpg_path.exists())
+
+            # Re-fetch visual list -> trash count should now be 1
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/visual/list?{q}") as resp:
+                vdata2 = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(vdata2["trash"]["count"], 1)
+                self.assertTrue(vdata2["trash"]["exists"])
+        finally:
+            server.shutdown()
+            server.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

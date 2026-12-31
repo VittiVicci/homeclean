@@ -6,6 +6,7 @@ import json
 import mimetypes
 import os
 import threading
+import time
 import urllib.parse
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -36,7 +37,7 @@ from .planner import (
     list_loose_files,
     list_subfolders,
 )
-from .thumbs import get_or_create_thumbnail
+from .thumbs import get_or_create_thumbnail, prewarm_thumbnails
 
 WEB_DIR = REPO_ROOT / "web"
 
@@ -58,6 +59,24 @@ class HomecleanServer(ThreadingHTTPServer):
         self.cache_dir = cache_dir
         self.config_lock = threading.Lock()
         self.config, self.resolved_config_path = load_config(config_path)
+        self._sub_cache_lock = threading.Lock()
+        self._sub_cache: dict[tuple[str, str], tuple[float, list[dict[str, Any]]]] = {}
+
+    def get_subfolders_cached(self, folder: Path, sort_by: str = "name", ttl: float = 6.0) -> list[dict[str, Any]]:
+        key = (str(folder), sort_by)
+        now = time.monotonic()
+        with self._sub_cache_lock:
+            hit = self._sub_cache.get(key)
+            if hit and (now - hit[0]) < ttl:
+                return hit[1]
+        result = list_subfolders(folder, sort_by=sort_by)
+        with self._sub_cache_lock:
+            self._sub_cache[key] = (now, result)
+        return result
+
+    def invalidate_caches(self) -> None:
+        with self._sub_cache_lock:
+            self._sub_cache.clear()
 
     def reload_config(self) -> dict[str, Any]:
         with self.config_lock:
@@ -71,6 +90,7 @@ class HomecleanServer(ThreadingHTTPServer):
 
 class HomecleanHandler(BaseHTTPRequestHandler):
     server: HomecleanServer
+    protocol_version = "HTTP/1.1"
 
     def log_message(self, format: str, *args: Any) -> None:
         # Keep terminal clean unless verbose mode is enabled
@@ -263,6 +283,7 @@ class HomecleanHandler(BaseHTTPRequestHandler):
             profile_id=profile_id,
             data_dir=self.server.data_dir,
         )
+        self.server.invalidate_caches()
         self._send_json(receipt)
 
     def _handle_undo(self, body: dict[str, Any]) -> None:
@@ -273,6 +294,7 @@ class HomecleanHandler(BaseHTTPRequestHandler):
         cfg = self.server.get_config()
         allowed = get_allowed_roots(cfg)
         result = undo_run(run_id, allowed_roots=allowed, data_dir=self.server.data_dir)
+        self.server.invalidate_caches()
         self._send_json(result)
 
     def _build_visual_sources_list(self, cfg: dict[str, Any]) -> list[dict[str, Any]]:
@@ -391,7 +413,7 @@ class HomecleanHandler(BaseHTTPRequestHandler):
                 pass
 
         crumbs, parent_path, root_name = self._build_breadcrumbs(target, cfg)
-        subdirs = list_subfolders(target, sort_by=sub_sort)
+        subdirs = self.server.get_subfolders_cached(target, sort_by=sub_sort)
         self._send_json({
             "path": str(target),
             "name": target.name,
@@ -448,7 +470,7 @@ class HomecleanHandler(BaseHTTPRequestHandler):
             dest_root = expand_path(src_cfg["destination_root"])
         else:
             # Smart default: if this folder has its own subfolders, sort inside it; else if it has a parent in roots, use parent
-            own_subs = list_subfolders(src_path)
+            own_subs = self.server.get_subfolders_cached(src_path, sort_by="name")
             if own_subs:
                 dest_root = src_path
             elif parent_path:
@@ -489,10 +511,12 @@ class HomecleanHandler(BaseHTTPRequestHandler):
         page = records[offset : offset + limit]
 
         items: list[dict[str, Any]] = []
+        prewarm_list: list[Path] = []
         for f, kind, size, mtime in page:
             dims = None
             if kind == "image" and f.suffix.lower() != ".svg":
                 dims = get_image_dimensions(f)
+                prewarm_list.append(f)
             items.append({
                 "path": str(f),
                 "name": f.name,
@@ -503,11 +527,31 @@ class HomecleanHandler(BaseHTTPRequestHandler):
                 "dimensions": list(dims) if dims else None,
             })
 
-        subfolders = list_subfolders(src_path, sort_by=sub_sort)
-        dest_subdirs = list_subfolders(dest_root, sort_by="name")
+        # Kick off multi-threaded thumbnail pre-warming for this page in the background
+        if prewarm_list:
+            prewarm_thumbnails(prewarm_list, size=260, cache_dir=self.server.cache_dir)
+
+        subfolders = self.server.get_subfolders_cached(src_path, sort_by=sub_sort)
+        dest_subdirs = self.server.get_subfolders_cached(dest_root, sort_by="name")
         dest_subdirs = [d for d in dest_subdirs if Path(d["path"]).resolve() != src_path]
 
-        # Pinned folders: use configured pinned_folders when destination root matches, else top busiest folders
+        # Non-destructive Trash / Review folder pinned inside the owning root
+        trash_name = settings.get("trash_folder", "_TrashReview")
+        owning_root = Path(crumbs[0]["path"]) if crumbs else src_path
+        trash_path = (owning_root / trash_name).resolve()
+        trash_count = 0
+        if trash_path.is_dir():
+            try:
+                with os.scandir(trash_path) as t_it:
+                    for t_entry in t_it:
+                        if not t_entry.name.startswith("."):
+                            trash_count += 1
+            except OSError:
+                pass
+        # Hide the trash folder from the regular destination list so it isn't duplicated
+        dest_subdirs = [d for d in dest_subdirs if Path(d["path"]).resolve() != trash_path]
+
+        # Pinned folders: use configured pinned_folders when destination root matches
         pinned_folders: list[str] = []
         if src_cfg and expand_path(src_cfg.get("destination_root") or src_cfg["source_path"]) == dest_root:
             pinned_folders = list(src_cfg.get("pinned_folders", []))
@@ -527,6 +571,13 @@ class HomecleanHandler(BaseHTTPRequestHandler):
                 "root_name": root_name,
                 "breadcrumbs": crumbs,
                 "pinned_folders": pinned_folders,
+            },
+            "trash": {
+                "name": trash_name,
+                "path": str(trash_path),
+                "count": trash_count,
+                "exists": trash_path.is_dir(),
+                "is_current": src_path == trash_path,
             },
             "roots": self._build_root_options(cfg),
             "subfolders": subfolders,
@@ -565,6 +616,7 @@ class HomecleanHandler(BaseHTTPRequestHandler):
             allowed_roots=allowed,
             data_dir=self.server.data_dir,
         )
+        self.server.invalidate_caches()
         self._send_json(receipt)
 
     def _handle_visual_mkdir(self, body: dict[str, Any]) -> None:
@@ -584,6 +636,7 @@ class HomecleanHandler(BaseHTTPRequestHandler):
             return
 
         new_dir.mkdir(exist_ok=True)
+        self.server.invalidate_caches()
         self._send_json({"name": new_dir.name, "path": str(new_dir)})
 
     def _handle_audit(self, query: dict[str, list[str]]) -> None:
@@ -630,6 +683,7 @@ class HomecleanHandler(BaseHTTPRequestHandler):
             allowed_roots=allowed,
             data_dir=self.server.data_dir,
         )
+        self.server.invalidate_caches()
         self._send_json(receipt)
 
     def _handle_rename_ext(self, body: dict[str, Any]) -> None:
@@ -655,6 +709,7 @@ class HomecleanHandler(BaseHTTPRequestHandler):
             allowed_roots=allowed,
             data_dir=self.server.data_dir,
         )
+        self.server.invalidate_caches()
         self._send_json(receipt)
 
     def _handle_config_toggle(self, body: dict[str, Any]) -> None:

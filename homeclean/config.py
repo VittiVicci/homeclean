@@ -65,6 +65,7 @@ def normalize_config(raw: dict[str, Any]) -> dict[str, Any]:
     settings = cfg.setdefault("settings", {})
     settings.setdefault("collision_mode", "rename")  # "rename" or "skip"
     settings.setdefault("duplicates_folder", "_Duplicates")
+    settings.setdefault("trash_folder", "_TrashReview")
     settings.setdefault("ignore_extensions", sorted(DEFAULT_IGNORE_EXTENSIONS))
     settings.setdefault("ignore_names", sorted(DEFAULT_IGNORE_NAMES))
     settings.setdefault("port", 8765)

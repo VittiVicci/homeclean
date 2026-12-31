@@ -6,7 +6,7 @@ It runs strictly on demand from your terminal, opens a local browser dashboard (
 
 ## What it does
 - **Safe Auto-Sort (Preview → Apply → Undo):** Scans loose top-level files only—existing subfolders and hidden dotfiles are never touched. Every batch move is previewed first, never overwrites existing files, and logs an undo receipt so you can roll back in one click.
-- **Visual Media Sorter:** Thumbnail grid with Shift+Click bulk selection plus a keyboard-driven **Speed-Sort** mode (`1`–`9` hotkeys for pinned folders, `S`/`→` skip, `Z` undo) for sorting images and videos into your existing folders.
+- **Drill-In Folder Browser & Visual Sorter:** Browse into any subfolder inside your configured home folders (with file counts, sizes, breadcrumbs, and batched loading for large directories). Sort via thumbnail grid (Shift+Click bulk select, hover preview pop-up, `Space` Quick Look) or keyboard-driven **Speed-Sort** (`1`–`9` hotkeys, `S`/`→` skip, `X` non-destructive `_TrashReview`, `Z` undo), targeting the current folder, parent folder, or another home root.
 - **Duplicates & Oddballs:** Finds exact byte-identical loose files (moving extra copies to `_Duplicates` instead of deleting) and identifies extensionless files by their file signature so you can add the right extension safely.
 - **Zero-clutter local config:** Personal folder paths and sorting rules live outside the repo at `~/.config/homeclean/config.json`.
 
@@ -42,4 +42,4 @@ On first run, `homeclean` automatically creates `~/.config/homeclean/config.json
 - **Thumbnail cache:** `~/.cache/homeclean/thumbs/`
 
 ## License
-MIT — see [LICENSE](LICENSE).
+MIT — see [LICENSE](LICENSE). For release history, see [CHANGELOG.md](CHANGELOG.md).

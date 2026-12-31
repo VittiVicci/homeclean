@@ -135,12 +135,18 @@ def detect_magic_type(path: Path) -> dict[str, str]:
 
 
 def get_image_dimensions(path: Path) -> tuple[int, int] | None:
-    """Return (width, height) for an image file if readable, else None."""
+    """Return (width, height) from image headers without decoding pixel data."""
     if HAS_PILLOW:
         try:
             with Image.open(path) as img:
-                img = ImageOps.exif_transpose(img)
-                return int(img.width), int(img.height)
+                w, h = img.size
+                try:
+                    exif = img.getexif()
+                    if exif and exif.get(274) in {5, 6, 7, 8}:
+                        w, h = h, w
+                except Exception:
+                    pass
+                return int(w), int(h)
         except Exception:
             pass
 

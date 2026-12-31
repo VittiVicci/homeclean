@@ -134,6 +134,10 @@
             <input type="checkbox" id="visual-include-all" />
             <span>Show non-media</span>
           </label>
+          <label class="checkbox-inline" title="Show larger pop-up preview when hovering a thumbnail">
+            <input type="checkbox" id="visual-hover-preview" checked />
+            <span>Hover preview</span>
+          </label>
         </div>
 
         <div class="segmented">
@@ -156,7 +160,7 @@
                 <button id="btn-clear-selection" class="btn btn-ghost btn-sm">Clear</button>
               </div>
             </div>
-            <p class="hint-line">Tip: Click to select, <strong>Shift+Click</strong> for a range, then click any destination folder on the right.</p>
+            <p class="hint-line">Tip: Click to select, <strong>Shift+Click</strong> for a range, hover for a larger preview, press <strong>Space</strong> for Quick Look, or <strong>X</strong> to send to Trash (Review).</p>
             <div id="visual-grid" class="thumb-grid"></div>
             <div id="visual-load-more-wrap" class="load-more-wrap hidden">
               <button id="btn-load-more" class="btn btn-secondary">Load More</button>
@@ -175,6 +179,7 @@
               <div class="speed-footer">
                 <button id="btn-speed-prev" class="btn btn-ghost btn-sm">← Prev</button>
                 <button id="btn-speed-skip" class="btn btn-secondary btn-sm">Skip (S / →)</button>
+                <button id="btn-speed-trash" class="btn btn-danger-ghost btn-sm">Trash Review (X)</button>
                 <button id="btn-speed-undo" class="btn btn-ghost btn-sm">Undo Last (Z)</button>
                 <span class="muted">Keys <strong>1–9</strong> move to pinned folders</span>
               </div>
@@ -184,6 +189,24 @@
 
         <!-- DESTINATION SIDEBAR -->
         <aside class="dest-sidebar card">
+          <!-- Non-destructive Trash / Review Later box -->
+          <div id="trash-box" class="trash-box">
+            <div class="trash-box-head">
+              <span class="trash-title">Trash (Review Later)</span>
+              <button id="btn-open-trash" class="btn-link trash-open-btn" title="Open _TrashReview folder to inspect">
+                <span id="trash-count-pill" class="pill pill-red">0</span>
+                <span style="font-size:11px;">Open</span>
+              </button>
+            </div>
+            <button id="btn-move-trash" class="btn btn-trash-action">
+              <span class="dest-left">
+                <span class="dest-key dest-key-red">X</span>
+                <span>Move to _TrashReview</span>
+              </span>
+            </button>
+            <div class="trash-note">Non-destructive · review &amp; delete later</div>
+          </div>
+
           <div class="dest-header">
             <h3>Move To Folder</h3>
             <div class="dest-mode-bar">
@@ -245,6 +268,27 @@
       <div id="history-list" class="history-stack"></div>
     </section>
   </main>
+
+  <div id="hover-preview" class="hover-preview hidden" aria-hidden="true">
+    <div id="hover-preview-media" class="hover-preview-media"></div>
+    <div class="hover-preview-meta">
+      <div id="hover-preview-name" class="hover-preview-name"></div>
+      <div id="hover-preview-sub" class="muted" style="font-size:11px;"></div>
+    </div>
+  </div>
+
+  <div id="lightbox" class="lightbox hidden" role="dialog" aria-modal="true">
+    <div class="lightbox-inner">
+      <div class="lightbox-top">
+        <span id="lightbox-title" class="speed-name"></span>
+        <div style="display:flex;align-items:center;gap:10px;">
+          <span id="lightbox-meta" class="muted" style="font-size:12px;"></span>
+          <button id="btn-close-lightbox" class="btn btn-ghost btn-sm">Close (Esc / Space)</button>
+        </div>
+      </div>
+      <div id="lightbox-media" class="lightbox-media"></div>
+    </div>
+  </div>
 
   <div id="toast-container" class="toast-container"></div>
 

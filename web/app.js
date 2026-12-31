@@ -21,8 +21,11 @@ const state = {
   visualPageSize: 120,
   visualDestinations: [],
   visualPinned: [],
+  visualTrash: null,
   visualSelected: new Set(),
   lastClickedIndex: null,
+  hoveredItem: null,
+  hoverTimer: null,
   visualMode: "grid", // "grid" | "speed"
   speedIndex: 0,
   lastVisualRunId: null,
@@ -433,6 +436,7 @@ async function loadVisualFolder({ append = false } = {}) {
   state.visualSubfolders = data.subfolders || [];
   state.visualDestinations = data.destinations || [];
   state.visualPinned = src.pinned_folders || [];
+  state.visualTrash = data.trash || null;
   state.visualDestRoot = src.destination_root || state.visualCurrentPath;
   state.visualTotalCount = data.total_count ?? (data.items || []).length;
   state.visualHasMore = Boolean(data.has_more);
@@ -464,9 +468,27 @@ async function loadVisualFolder({ append = false } = {}) {
     : "";
 
   renderFolderBrowser();
+  renderTrashBox();
   renderDestModeControls();
   renderVisualDestinations();
   renderVisualContent();
+}
+
+function renderTrashBox() {
+  const t = state.visualTrash;
+  const box = $("#trash-box");
+  if (!t) {
+    box.classList.add("hidden");
+    return;
+  }
+  box.classList.remove("hidden");
+  $("#trash-count-pill").textContent = String(t.count ?? 0);
+  const moveBtn = $("#btn-move-trash");
+  moveBtn.disabled = Boolean(t.is_current);
+  moveBtn.querySelector("span:last-child").textContent = t.is_current
+    ? `Viewing ${t.name}`
+    : `Move to ${t.name}`;
+  $("#btn-open-trash").disabled = !t.exists;
 }
 
 function renderFolderBrowser() {
@@ -612,6 +634,7 @@ function updateSelectionBadge() {
 }
 
 function renderVisualGrid(items) {
+  hideHoverPreview();
   const grid = $("#visual-grid");
   if (!items.length) {
     grid.innerHTML = `<div class="empty-state card" style="grid-column:1/-1;">No loose media files left in this folder!</div>`;
@@ -622,10 +645,10 @@ function renderVisualGrid(items) {
     .map((item, idx) => {
       const sel = state.visualSelected.has(item.path) ? "selected" : "";
       const dims = item.dimensions ? `${item.dimensions[0]}×${item.dimensions[1]}` : item.ext;
-      const thumbUrl = `/api/thumb?path=${encodeURIComponent(item.path)}&size=340`;
+      const thumbUrl = `/api/thumb?path=${encodeURIComponent(item.path)}&size=260`;
       const isVisual = item.kind === "image" || item.kind === "video";
       const mediaHtml = isVisual
-        ? `<img src="${thumbUrl}" loading="lazy" alt="${esc(item.name)}" onerror="this.style.display='none'" />`
+        ? `<img src="${thumbUrl}" loading="lazy" decoding="async" alt="${esc(item.name)}" onerror="this.style.display='none'" />`
         : `<span class="mono muted">${esc(item.ext)}</span>`;
       const badge = item.kind === "video" ? `<span class="thumb-badge">VIDEO</span>` : "";
 
@@ -646,8 +669,11 @@ function renderVisualGrid(items) {
     .join("");
 
   grid.querySelectorAll(".thumb-card").forEach((card) => {
+    const idx = Number(card.dataset.idx);
+    const item = items[idx];
+
     card.addEventListener("click", (e) => {
-      const idx = Number(card.dataset.idx);
+      hideHoverPreview();
       const path = card.dataset.path;
       if (e.shiftKey && state.lastClickedIndex !== null) {
         const start = Math.min(state.lastClickedIndex, idx);
@@ -663,10 +689,100 @@ function renderVisualGrid(items) {
         }
       }
       state.lastClickedIndex = idx;
-      renderVisualGrid(items);
+      // Fast toggle class without rebuilding entire grid DOM
+      grid.querySelectorAll(".thumb-card").forEach((el) => {
+        el.classList.toggle("selected", state.visualSelected.has(el.dataset.path));
+      });
       updateSelectionBadge();
     });
+
+    card.addEventListener("dblclick", () => {
+      hideHoverPreview();
+      if (item) openLightbox(item);
+    });
+
+    card.addEventListener("mouseenter", () => {
+      state.hoveredItem = item;
+      if (!$("#visual-hover-preview")?.checked) return;
+      if (!item || (item.kind !== "image" && item.kind !== "video")) return;
+      clearTimeout(state.hoverTimer);
+      state.hoverTimer = setTimeout(() => showHoverPreview(item, card), 500);
+    });
+
+    card.addEventListener("mouseleave", () => {
+      if (state.hoveredItem === item) state.hoveredItem = null;
+      hideHoverPreview();
+    });
   });
+}
+
+function showHoverPreview(item, anchorEl) {
+  const pop = $("#hover-preview");
+  const media = $("#hover-preview-media");
+  const dims = item.dimensions ? `${item.dimensions[0]}×${item.dimensions[1]} · ` : "";
+  $("#hover-preview-name").textContent = item.name;
+  $("#hover-preview-sub").textContent = `${dims}${fmtBytes(item.size)} · ${fmtDate(item.mtime)}`;
+
+  const previewUrl =
+    item.ext === ".svg"
+      ? `/api/media?path=${encodeURIComponent(item.path)}`
+      : `/api/thumb?path=${encodeURIComponent(item.path)}&size=640`;
+  media.innerHTML = `<img src="${previewUrl}" alt="${esc(item.name)}" />`;
+
+  pop.classList.remove("hidden");
+
+  // Position smartly beside the hovered card without clipping the viewport
+  const rect = anchorEl.getBoundingClientRect();
+  const popW = Math.min(440, window.innerWidth - 24);
+  const popH = 420;
+  const gap = 14;
+
+  let left = rect.right + gap;
+  if (left + popW > window.innerWidth - 12) {
+    left = rect.left - popW - gap;
+  }
+  if (left < 12) {
+    left = Math.max(12, Math.min(window.innerWidth - popW - 12, rect.left));
+  }
+
+  let top = rect.top - 24;
+  if (top + popH > window.innerHeight - 12) {
+    top = window.innerHeight - popH - 12;
+  }
+  if (top < 12) top = 12;
+
+  pop.style.left = `${Math.round(left)}px`;
+  pop.style.top = `${Math.round(top)}px`;
+}
+
+function hideHoverPreview() {
+  clearTimeout(state.hoverTimer);
+  $("#hover-preview")?.classList.add("hidden");
+}
+
+function openLightbox(item) {
+  const lb = $("#lightbox");
+  const dims = item.dimensions ? `${item.dimensions[0]}×${item.dimensions[1]} · ` : "";
+  $("#lightbox-title").textContent = item.name;
+  $("#lightbox-meta").textContent = `${dims}${fmtBytes(item.size)} · ${fmtDate(item.mtime)}`;
+
+  const mediaUrl = `/api/media?path=${encodeURIComponent(item.path)}`;
+  const wrap = $("#lightbox-media");
+  if (item.kind === "video") {
+    wrap.innerHTML = `<video src="${mediaUrl}" controls autoplay></video>`;
+  } else if (item.kind === "image") {
+    wrap.innerHTML = `<img src="${mediaUrl}" alt="${esc(item.name)}" />`;
+  } else {
+    wrap.innerHTML = `<div class="empty-state mono">${esc(item.name)} (${fmtBytes(item.size)})</div>`;
+  }
+  lb.classList.remove("hidden");
+}
+
+function closeLightbox() {
+  const lb = $("#lightbox");
+  if (lb.classList.contains("hidden")) return;
+  lb.classList.add("hidden");
+  $("#lightbox-media").innerHTML = "";
 }
 
 function renderSpeedSort(items) {
@@ -764,7 +880,8 @@ function renderVisualDestinations() {
   });
 }
 
-async function moveVisualToFolder(destPath, destName) {
+async function moveVisualToFolder(destPath, destName, { isTrash = false } = {}) {
+  hideHoverPreview();
   const items = state.visualItems;
   let filesToMove = [];
 
@@ -790,11 +907,43 @@ async function moveVisualToFolder(destPath, destName) {
       type: "success",
       undoRunId: receipt.run_id,
     });
-    await loadVisualFolder({ append: false });
-    await loadOverview();
+
+    // Instant optimistic UI update (no blocking full-folder rescan!)
+    const movedSet = new Set(filesToMove);
+    state.visualItems = state.visualItems.filter((it) => !movedSet.has(it.path));
+    state.visualTotalCount = Math.max(0, state.visualTotalCount - receipt.move_count);
+    filesToMove.forEach((p) => state.visualSelected.delete(p));
+    state.lastClickedIndex = null;
+    if (state.speedIndex >= state.visualItems.length) {
+      state.speedIndex = Math.max(0, state.visualItems.length - 1);
+    }
+
+    if (isTrash && state.visualTrash) {
+      state.visualTrash.count = (state.visualTrash.count || 0) + receipt.move_count;
+      state.visualTrash.exists = true;
+      renderTrashBox();
+    } else {
+      const destObj = state.visualDestinations.find((d) => d.path === destPath);
+      if (destObj) {
+        destObj.item_count = (destObj.item_count || 0) + receipt.move_count;
+        renderVisualDestinations();
+      }
+    }
+
+    renderVisualContent();
+
+    // If current page was emptied while more pages exist, fetch next batch
+    if (!state.visualItems.length && state.visualHasMore) {
+      loadVisualFolder({ append: false });
+    }
   } catch (err) {
     toast(err.message, { type: "error" });
   }
+}
+
+function moveSelectedToTrash() {
+  if (!state.visualTrash || state.visualTrash.is_current) return;
+  moveVisualToFolder(state.visualTrash.path, state.visualTrash.name, { isTrash: true });
 }
 
 async function createNewVisualFolder() {
@@ -1181,6 +1330,20 @@ function initEvents() {
     renderVisualContent();
   });
 
+  $("#btn-speed-trash").addEventListener("click", moveSelectedToTrash);
+  $("#btn-move-trash").addEventListener("click", moveSelectedToTrash);
+  $("#btn-open-trash").addEventListener("click", () => {
+    if (state.visualTrash?.exists) {
+      openVisualFolder(state.visualTrash.path);
+    }
+  });
+
+  $("#btn-close-lightbox").addEventListener("click", closeLightbox);
+  $("#lightbox").addEventListener("click", (e) => {
+    if (e.target === $("#lightbox")) closeLightbox();
+  });
+  window.addEventListener("scroll", hideHoverPreview, { passive: true });
+
   $("#btn-speed-undo").addEventListener("click", async () => {
     if (state.lastVisualRunId) {
       await performUndo(state.lastVisualRunId);
@@ -1198,10 +1361,52 @@ function initEvents() {
   $("#btn-run-audit").addEventListener("click", runAudit);
   $("#btn-refresh-history").addEventListener("click", loadHistory);
 
-  // Speed-Sort keyboard shortcuts
+  // Keyboard shortcuts (Lightbox, Grid mode, and Speed-Sort mode)
   document.addEventListener("keydown", (e) => {
-    if (!$("#tab-visual").classList.contains("active") || state.visualMode !== "speed") return;
+    if (!$("#lightbox").classList.contains("hidden")) {
+      if (e.key === "Escape" || e.key === " ") {
+        e.preventDefault();
+        closeLightbox();
+      }
+      return;
+    }
+
+    if (!$("#tab-visual").classList.contains("active")) return;
     if (["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName)) return;
+
+    // Quick Look (Space) in Grid mode on hovered or single selected item
+    if (e.key === " " && state.visualMode === "grid") {
+      const target =
+        state.hoveredItem ||
+        (state.visualSelected.size === 1
+          ? state.visualItems.find((it) => state.visualSelected.has(it.path))
+          : null);
+      if (target) {
+        e.preventDefault();
+        hideHoverPreview();
+        openLightbox(target);
+      }
+      return;
+    }
+
+    // Trash Review shortcut (X / Delete) works in both Grid and Speed-Sort
+    if (e.key === "x" || e.key === "X" || e.key === "Delete") {
+      if (state.visualMode === "speed" || state.visualSelected.size > 0) {
+        e.preventDefault();
+        moveSelectedToTrash();
+        return;
+      }
+    }
+
+    // Undo last visual move (Z) works in both modes
+    if ((e.key === "z" || e.key === "Z") && state.lastVisualRunId) {
+      e.preventDefault();
+      performUndo(state.lastVisualRunId);
+      state.lastVisualRunId = null;
+      return;
+    }
+
+    if (state.visualMode !== "speed") return;
 
     if (e.key >= "1" && e.key <= "9") {
       const idx = Number(e.key) - 1;
@@ -1218,10 +1423,6 @@ function initEvents() {
       e.preventDefault();
       state.speedIndex--;
       renderVisualContent();
-    } else if ((e.key === "z" || e.key === "Z") && state.lastVisualRunId) {
-      e.preventDefault();
-      performUndo(state.lastVisualRunId);
-      state.lastVisualRunId = null;
     }
   });
 }
