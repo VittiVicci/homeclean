@@ -2,6 +2,17 @@
 
 All notable changes to `homeclean` are documented in this file.
 
+## [0.3.0] - 2026-12-31
+
+### Added
+- **Quick-Slice Folder Presets:** Preview-first one-click organizer drawer inside any browsed folder with four presets (**Smart Image Buckets**, **By File Category**, **By Year**, and **By Year / Month**) and clickable destination bucket pills so you can cherry-pick which buckets to move—all logged for one-click Undo.
+- **Deeper Duplicate Detection:** Upgraded **Duplicates & Oddballs** to scan any folder or subfolder (with optional recursion, skipping `_Duplicates` and `_TrashReview`) and compare two folders side by side to spot cross-folder overlaps.
+- **Visual Near-Duplicates (`dHash`):** Cached 64-bit perceptual image hashing catches visually similar resized or re-encoded copies, recommends keeping the highest-resolution version, shows similarity `%` and dimensions, and lets you zoom thumbnails or flip individual **Keep** / **Move** badges before moving.
+- **One-click jump from Visual Sorter:** Added **Find Duplicates** in the Visual Sorter toolbar and dynamic **Select Filtered** counts when searching filenames.
+
+### Fixed
+- Moving a single duplicate group, bulk-moving marked duplicates, or renaming an extensionless file now updates the Duplicates view cleanly in place without re-scanning, jumping scroll position, or resetting the selected subfolder.
+
 ## [0.2.0] - 2026-12-31
 
 ### Added

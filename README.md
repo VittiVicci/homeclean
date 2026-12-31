@@ -6,8 +6,8 @@ It runs strictly on demand from your terminal, opens a local browser dashboard (
 
 ## What it does
 - **Safe Auto-Sort (Preview → Apply → Undo):** Scans loose top-level files only—existing subfolders and hidden dotfiles are never touched. Every batch move is previewed first, never overwrites existing files, and logs an undo receipt so you can roll back in one click.
-- **Drill-In Folder Browser & Visual Sorter:** Browse into any subfolder inside your configured home folders (with file counts, sizes, breadcrumbs, and batched loading for large directories). Sort via thumbnail grid (Shift+Click bulk select, hover preview pop-up, `Space` Quick Look) or keyboard-driven **Speed-Sort** (`1`–`9` hotkeys, `S`/`→` skip, `X` non-destructive `_TrashReview`, `Z` undo), targeting the current folder, parent folder, or another home root.
-- **Duplicates & Oddballs:** Finds exact byte-identical loose files (moving extra copies to `_Duplicates` instead of deleting) and identifies extensionless files by their file signature so you can add the right extension safely.
+- **Drill-In Folder Browser & Visual Sorter:** Browse into any subfolder inside your configured home folders (with file counts, sizes, breadcrumbs, and batched loading for large directories). Sort via thumbnail grid (Shift+Click bulk select, hover preview pop-up, `Space` Quick Look), **Quick-Slice Folder** presets (Smart Image Buckets, File Category, Year, Year/Month with toggleable buckets), or keyboard-driven **Speed-Sort** (`1`–`9` hotkeys, `S`/`→` skip, `X` non-destructive `_TrashReview`, `Z` undo), targeting the current folder, parent folder, or another home root.
+- **Deeper Duplicates & Oddballs:** Scan any folder, recurse through subfolders, or compare two folders to catch both exact byte-identical copies and visually similar resized/re-encoded images (`dHash`), moving marked copies safely to `_Duplicates` with full Undo. Also identifies extensionless files by file signature so you can add the right extension in one click.
 - **Zero-clutter local config:** Personal folder paths and sorting rules live outside the repo at `~/.config/homeclean/config.json`.
 
 ## Requirements

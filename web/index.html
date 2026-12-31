@@ -140,9 +140,54 @@
           </label>
         </div>
 
-        <div class="segmented">
-          <button id="btn-mode-grid" class="seg-btn active">Grid</button>
-          <button id="btn-mode-speed" class="seg-btn">Speed-Sort</button>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <button id="btn-visual-to-audit" class="btn btn-ghost btn-sm" title="Scan this folder for exact and visual near-duplicates">Find Duplicates</button>
+          <button id="btn-toggle-quickslice" class="btn btn-secondary btn-sm" title="Preview-first auto-grouping presets for this folder">Quick-Slice Folder</button>
+          <div class="segmented">
+            <button id="btn-mode-grid" class="seg-btn active">Grid</button>
+            <button id="btn-mode-speed" class="seg-btn">Speed-Sort</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Collapsible Quick-Slice Panel for Current Folder -->
+      <div id="quickslice-panel" class="card quickslice-panel hidden">
+        <div class="quickslice-head">
+          <div>
+            <strong id="quickslice-title">Quick-Slice Current Folder</strong>
+            <span class="muted" style="font-size:12px;margin-left:8px;">Preview-first · click any destination pill to include/exclude that bucket</span>
+          </div>
+          <button id="btn-close-quickslice" class="btn btn-ghost btn-sm">Close</button>
+        </div>
+
+        <div class="quickslice-presets">
+          <button class="btn btn-secondary btn-sm qs-preset-btn" data-preset="by_image_smart">Smart Image Buckets</button>
+          <button class="btn btn-secondary btn-sm qs-preset-btn" data-preset="by_type">By File Category</button>
+          <button class="btn btn-secondary btn-sm qs-preset-btn" data-preset="by_year">By Year</button>
+          <button class="btn btn-secondary btn-sm qs-preset-btn" data-preset="by_year_month">By Year / Month</button>
+        </div>
+
+        <div id="quickslice-body" class="quickslice-body hidden">
+          <div class="quickslice-summary-row">
+            <div id="quickslice-buckets" class="summary-pills" style="margin-bottom:0;"></div>
+            <button id="btn-apply-quickslice" class="btn btn-primary btn-sm">Apply Slice Moves</button>
+          </div>
+          <details id="quickslice-details" class="unmatched-box" style="margin-top:10px;">
+            <summary id="quickslice-details-summary">Preview individual moves</summary>
+            <div class="table-wrap" style="max-height:260px;margin-top:8px;">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>File</th>
+                    <th>Destination</th>
+                    <th>Matched</th>
+                    <th>Size</th>
+                  </tr>
+                </thead>
+                <tbody id="quickslice-tbody"></tbody>
+              </table>
+            </div>
+          </details>
         </div>
       </div>
 
@@ -243,16 +288,52 @@
       <div class="section-header">
         <div>
           <h1>Duplicates &amp; Oddballs</h1>
-          <p class="muted">Exact byte-identical loose files and files missing an extension (identified by file signature).</p>
+          <p class="muted">Find exact byte-identical copies, visually similar images (resized/re-encoded), cross-folder overlaps, and extensionless files. Everything moves safely to <code>_Duplicates</code> with full Undo.</p>
         </div>
-        <div class="header-controls">
-          <select id="audit-profile-select" class="select"></select>
+      </div>
+
+      <div class="card audit-controls-card">
+        <div class="audit-controls-grid">
+          <div class="audit-field">
+            <label for="audit-folder-select" class="label-sm">Folder to scan</label>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <select id="audit-folder-select" class="select" style="flex:1;min-width:200px;"></select>
+              <select id="audit-subfolder-select" class="select hidden" style="min-width:160px;" title="Drill into a subfolder"></select>
+            </div>
+          </div>
+
+          <div class="audit-field">
+            <label for="audit-compare-select" class="label-sm">Compare against (optional)</label>
+            <select id="audit-compare-select" class="select" style="width:100%;"></select>
+          </div>
+
+          <div class="audit-field">
+            <label for="audit-threshold-select" class="label-sm">Visual match sensitivity</label>
+            <select id="audit-threshold-select" class="select" style="width:100%;">
+              <option value="3">Strict (~95% match)</option>
+              <option value="6" selected>Balanced (~91% match)</option>
+              <option value="9">Loose (~86% match)</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="audit-options-row">
+          <div style="display:flex;gap:16px;flex-wrap:wrap;align-items:center;">
+            <label class="checkbox-inline">
+              <input type="checkbox" id="audit-recursive" />
+              <span>Include subfolders (recursive)</span>
+            </label>
+            <label class="checkbox-inline">
+              <input type="checkbox" id="audit-near-enabled" checked />
+              <span>Visual near-duplicates (images)</span>
+            </label>
+          </div>
           <button id="btn-run-audit" class="btn btn-primary">Scan Now</button>
         </div>
       </div>
 
       <div id="audit-results" class="audit-stack">
-        <div class="empty-state card">Click <strong>Scan Now</strong> to inspect loose files for exact duplicates and missing extensions.</div>
+        <div class="empty-state card">Pick a folder (or jump here from <strong>Visual Sorter → Find Duplicates</strong>) and click <strong>Scan Now</strong>.</div>
       </div>
     </section>
 

@@ -30,6 +30,12 @@ const state = {
   speedIndex: 0,
   lastVisualRunId: null,
   searchTimer: null,
+  quickSliceOpen: false,
+  quickSlicePreset: null,
+  quickSlicePlan: null,
+  quickSliceDisabledBuckets: new Set(),
+  auditCustomPath: null,
+  auditLastResults: [],
 };
 
 const $ = (sel) => document.querySelector(sel);
@@ -386,13 +392,83 @@ function populateSelects() {
     visSel.value = state.visualCurrentPath;
   }
 
-  const audSel = $("#audit-profile-select");
-  const prevAud = audSel.value;
+  populateAuditSelects();
+}
+
+function populateAuditSelects() {
   const profiles = state.overview?.profiles || [];
-  audSel.innerHTML =
-    `<option value="all">All Folders</option>` +
-    profiles.map((p) => `<option value="${esc(p.id)}">${esc(p.name)} (${p.loose_count} loose)</option>`).join("");
-  if (prevAud) audSel.value = prevAud;
+  const folderSel = $("#audit-folder-select");
+  const compareSel = $("#audit-compare-select");
+  const prevFolder = folderSel.value;
+  const prevCompare = compareSel.value;
+
+  const opts = [];
+  if (state.auditCustomPath) {
+    opts.push(`<option value="${esc(state.auditCustomPath)}">Current folder: ${esc(state.auditCustomPath)}</option>`);
+  }
+  opts.push(`<option value="__ALL__">All Configured Home Folders</option>`);
+  for (const p of profiles) {
+    opts.push(`<option value="${esc(p.path)}">${esc(p.name)} (${p.loose_count} loose · ${p.subdir_count} subdirs)</option>`);
+  }
+  for (const s of state.visualSources) {
+    if (!profiles.some((p) => p.path === s.source_path)) {
+      opts.push(`<option value="${esc(s.source_path)}">↳ ${esc(s.name)}</option>`);
+    }
+  }
+  folderSel.innerHTML = opts.join("");
+  if (state.auditCustomPath) {
+    folderSel.value = state.auditCustomPath;
+  } else if (prevFolder && Array.from(folderSel.options).some((o) => o.value === prevFolder)) {
+    folderSel.value = prevFolder;
+  } else if (profiles.length) {
+    const pics = profiles.find((p) => p.id === "pictures") || profiles[0];
+    folderSel.value = pics.path;
+  }
+
+  const cmpOpts = [`<option value="">None — scan within selected folder</option>`];
+  for (const p of profiles) {
+    cmpOpts.push(`<option value="${esc(p.path)}">${esc(p.name)} (all subfolders)</option>`);
+  }
+  for (const s of state.visualSources) {
+    if (!profiles.some((p) => p.path === s.source_path)) {
+      cmpOpts.push(`<option value="${esc(s.source_path)}">↳ ${esc(s.name)}</option>`);
+    }
+  }
+  compareSel.innerHTML = cmpOpts.join("");
+  if (prevCompare && Array.from(compareSel.options).some((o) => o.value === prevCompare)) {
+    compareSel.value = prevCompare;
+  }
+
+  refreshAuditSubfolders();
+}
+
+async function refreshAuditSubfolders() {
+  const folderPath = $("#audit-folder-select").value;
+  const subSel = $("#audit-subfolder-select");
+  const prevSub = subSel.value;
+  if (!folderPath || folderPath === "__ALL__") {
+    subSel.classList.add("hidden");
+    subSel.innerHTML = "";
+    return;
+  }
+  try {
+    const data = await api(`/api/browse?path=${encodeURIComponent(folderPath)}&sub_sort=count`);
+    const subs = data.subfolders || [];
+    if (!subs.length) {
+      subSel.classList.add("hidden");
+      subSel.innerHTML = "";
+      return;
+    }
+    subSel.classList.remove("hidden");
+    subSel.innerHTML =
+      `<option value="">All / Loose in folder</option>` +
+      subs.map((d) => `<option value="${esc(d.path)}">↳ ${esc(d.name)} (${d.file_count})</option>`).join("");
+    if (prevSub && Array.from(subSel.options).some((o) => o.value === prevSub)) {
+      subSel.value = prevSub;
+    }
+  } catch (_) {
+    subSel.classList.add("hidden");
+  }
 }
 
 function openVisualFolder(folderPath, { preserveDest = false } = {}) {
@@ -405,7 +481,11 @@ function openVisualFolder(folderPath, { preserveDest = false } = {}) {
   state.visualSelected.clear();
   state.lastClickedIndex = null;
   $("#subfolder-filter").value = "";
-  return loadVisualFolder({ append: false });
+  const p = loadVisualFolder({ append: false });
+  if (state.quickSliceOpen && state.quickSlicePreset) {
+    p.then(() => loadQuickSlicePlan(state.quickSlicePreset));
+  }
+  return p;
 }
 
 async function loadVisualFolder({ append = false } = {}) {
@@ -595,11 +675,15 @@ function renderDestModeControls() {
 
 function renderVisualContent() {
   const items = state.visualItems;
+  const searchActive = Boolean($("#visual-search").value.trim());
   const countText =
     state.visualTotalCount > items.length
       ? `Showing ${items.length} of ${state.visualTotalCount} items`
       : `${state.visualTotalCount} item${state.visualTotalCount === 1 ? "" : "s"}`;
   $("#visual-count-label").textContent = countText;
+  $("#btn-select-all-visual").textContent = searchActive
+    ? `Select Filtered (${items.length})`
+    : `Select Loaded (${items.length})`;
   updateSelectionBadge();
 
   const loadMoreWrap = $("#visual-load-more-wrap");
@@ -946,6 +1030,141 @@ function moveSelectedToTrash() {
   moveVisualToFolder(state.visualTrash.path, state.visualTrash.name, { isTrash: true });
 }
 
+/* ---------------- QUICK-SLICE FOLDER PRESETS ---------------- */
+
+function toggleQuickSlicePanel(forceOpen = null) {
+  state.quickSliceOpen = forceOpen !== null ? forceOpen : !state.quickSliceOpen;
+  $("#quickslice-panel").classList.toggle("hidden", !state.quickSliceOpen);
+  $("#btn-toggle-quickslice").classList.toggle("btn-primary", state.quickSliceOpen);
+  $("#btn-toggle-quickslice").classList.toggle("btn-secondary", !state.quickSliceOpen);
+
+  if (state.quickSliceOpen && state.visualCurrentPath) {
+    const folderName = state.visualBreadcrumbs[state.visualBreadcrumbs.length - 1]?.name || "Folder";
+    $("#quickslice-title").textContent = `Quick-Slice: ${folderName}`;
+    loadQuickSlicePlan(state.quickSlicePreset || "by_image_smart");
+  }
+}
+
+async function loadQuickSlicePlan(preset) {
+  if (!state.visualCurrentPath) return;
+  state.quickSlicePreset = preset;
+  state.quickSliceDisabledBuckets.clear();
+
+  $$(".qs-preset-btn").forEach((b) => b.classList.toggle("active", b.dataset.preset === preset));
+  const folderName = state.visualBreadcrumbs[state.visualBreadcrumbs.length - 1]?.name || "Folder";
+  $("#quickslice-title").textContent = `Quick-Slice: ${folderName}`;
+
+  try {
+    const q = new URLSearchParams({ path: state.visualCurrentPath, preset });
+    const plan = await api(`/api/quick-slice/plan?${q.toString()}`);
+    state.quickSlicePlan = plan;
+    renderQuickSlicePlan();
+  } catch (err) {
+    toast(err.message, { type: "error" });
+  }
+}
+
+function getActiveQuickSliceMoves() {
+  const moves = state.quickSlicePlan?.moves || [];
+  return moves.filter((m) => !state.quickSliceDisabledBuckets.has(m.dest_folder));
+}
+
+function renderQuickSlicePlan() {
+  const plan = state.quickSlicePlan;
+  const body = $("#quickslice-body");
+  if (!plan) {
+    body.classList.add("hidden");
+    return;
+  }
+  body.classList.remove("hidden");
+
+  const entries = Object.entries(plan.by_destination || {}).sort((a, b) => b[1] - a[1]);
+  const bucketsEl = $("#quickslice-buckets");
+  if (!entries.length) {
+    bucketsEl.innerHTML = `<span class="pill">No loose files in this folder matched this preset.</span>`;
+  } else {
+    bucketsEl.innerHTML = entries
+      .map(([dest, count]) => {
+        const isOff = state.quickSliceDisabledBuckets.has(dest);
+        return `
+          <button class="bucket-toggle-pill ${isOff ? "off" : ""}" data-bucket="${esc(dest)}" title="Click to toggle this bucket">
+            <span>${isOff ? "✕" : "✓"}</span>
+            <span>→ ${esc(dest)}/</span>
+            <strong>${count}</strong>
+          </button>
+        `;
+      })
+      .join("");
+
+    bucketsEl.querySelectorAll(".bucket-toggle-pill").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const b = btn.dataset.bucket;
+        if (state.quickSliceDisabledBuckets.has(b)) {
+          state.quickSliceDisabledBuckets.delete(b);
+        } else {
+          state.quickSliceDisabledBuckets.add(b);
+        }
+        renderQuickSlicePlan();
+      });
+    });
+  }
+
+  const activeMoves = getActiveQuickSliceMoves();
+  const applyBtn = $("#btn-apply-quickslice");
+  applyBtn.disabled = activeMoves.length === 0;
+  applyBtn.textContent = `Apply Slice Moves (${activeMoves.length})`;
+
+  const totalBytes = activeMoves.reduce((acc, m) => acc + (m.size || 0), 0);
+  $("#quickslice-details-summary").textContent = `Preview ${activeMoves.length} move(s) (${fmtBytes(totalBytes)})`;
+  $("#quickslice-tbody").innerHTML = activeMoves.length
+    ? activeMoves
+        .slice(0, 300)
+        .map(
+          (m) => `
+          <tr>
+            <td class="mono">${esc(m.name)}</td>
+            <td class="mono">${esc(m.dest_folder)}/</td>
+            <td>${esc(m.rule_name)}</td>
+            <td>${fmtBytes(m.size)}</td>
+          </tr>
+        `
+        )
+        .join("")
+    : `<tr><td colspan="4" class="empty-state">All buckets deselected or no matching files.</td></tr>`;
+}
+
+async function applyQuickSlice() {
+  const activeMoves = getActiveQuickSliceMoves();
+  if (!activeMoves.length) return;
+  const folderName = state.quickSlicePlan?.folder_name || "Folder";
+  const preset = state.quickSlicePreset || "slice";
+
+  const btn = $("#btn-apply-quickslice");
+  btn.disabled = true;
+  try {
+    const receipt = await api("/api/apply", {
+      method: "POST",
+      body: JSON.stringify({
+        moves: activeMoves.map((m) => ({ source: m.source, destination: m.destination })),
+        label: `Quick-Slice (${preset}) in ${folderName} (${activeMoves.length} files)`,
+      }),
+    });
+    toast(`Quick-sliced ${receipt.move_count} file(s) inside ${folderName}.`, {
+      type: "success",
+      undoRunId: receipt.move_count > 0 ? receipt.run_id : null,
+    });
+    await loadVisualFolder({ append: false });
+    await loadOverview();
+    if (state.quickSliceOpen && state.quickSlicePreset) {
+      await loadQuickSlicePlan(state.quickSlicePreset);
+    }
+  } catch (err) {
+    toast(err.message, { type: "error" });
+  } finally {
+    btn.disabled = false;
+  }
+}
+
 async function createNewVisualFolder() {
   const input = $("#new-folder-input");
   const name = input.value.trim();
@@ -965,17 +1184,47 @@ async function createNewVisualFolder() {
   }
 }
 
-/* ---------------- AUDIT (DUPLICATES & ODDBALLS) ---------------- */
+/* ---------------- AUDIT (EXACT, VISUAL NEAR-DUPLICATES & ODDBALLS) ---------------- */
+
+function openAuditForFolder(folderPath, { autoScan = true } = {}) {
+  state.auditCustomPath = folderPath;
+  switchTab("audit");
+  populateAuditSelects();
+  if (autoScan) runAudit();
+}
 
 async function runAudit() {
-  const profileId = $("#audit-profile-select").value || "all";
+  const baseVal = $("#audit-folder-select").value || "__ALL__";
+  const subVal = $("#audit-subfolder-select").value || "";
+  const targetPath = subVal || baseVal;
+  const comparePath = $("#audit-compare-select").value || "";
+  const recursive = $("#audit-recursive").checked ? "1" : "0";
+  const near = $("#audit-near-enabled").checked ? "1" : "0";
+  const threshold = $("#audit-threshold-select").value || "6";
+
   const box = $("#audit-results");
-  box.innerHTML = `<div class="empty-state card">Scanning loose files...</div>`;
+  box.innerHTML = `<div class="empty-state card">Scanning files${near === "1" ? " &amp; computing visual image hashes" : ""}...</div>`;
+
+  const params = new URLSearchParams({
+    recursive,
+    near,
+    threshold,
+    compare_recursive: "1",
+  });
+  if (targetPath === "__ALL__") {
+    params.set("profile", "all");
+  } else {
+    params.set("path", targetPath);
+    if (comparePath && comparePath !== targetPath) {
+      params.set("compare_path", comparePath);
+    }
+  }
 
   try {
-    const data = await api(`/api/audit?profile=${encodeURIComponent(profileId)}`);
+    const data = await api(`/api/audit?${params.toString()}`);
     const audits = data.audits || [];
-    const html = audits.map(renderAuditSection).join("");
+    state.auditLastResults = audits;
+    const html = audits.map((a, aIdx) => renderAuditSection(a, aIdx)).join("");
     box.innerHTML = html || `<div class="empty-state card">Nothing to report.</div>`;
     wireAuditActions();
   } catch (err) {
@@ -983,57 +1232,85 @@ async function runAudit() {
   }
 }
 
-function renderAuditSection(audit) {
-  const dupCount = audit.duplicate_groups.length;
-  const oddCount = audit.oddballs.length;
+function renderDuplicateGroupCard(group, rootPath, groupKey, isNear) {
+  const badgeHtml = isNear
+    ? `<span class="pill pill-accent">${group.similarity_pct}% visual match</span>`
+    : `<span class="pill pill-amber">Exact copy · ${fmtBytes(group.size)} each</span>`;
 
-  const dupsHtml = dupCount
-    ? audit.duplicate_groups
-        .map((g, gIdx) => {
-          const extras = g.files.filter((f) => !f.keep_suggested).map((f) => f.path);
-          return `
-            <div class="dup-group">
-              <div class="dup-group-head">
-                <div>
-                  <strong>${g.files.length} identical copies</strong>
-                  <span class="muted"> · ${fmtBytes(g.size)} each (${fmtBytes(g.wasted_bytes)} extra)</span>
+  const initialMoveCount = group.files.filter((f) => !f.keep_suggested).length;
+
+  return `
+    <div class="dup-group" data-group-key="${esc(groupKey)}" data-kind="${isNear ? "near" : "exact"}" data-root="${esc(rootPath)}">
+      <div class="dup-group-head">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <strong class="dup-group-count">${group.files.length} files</strong>
+          ${badgeHtml}
+          <span class="muted">(${fmtBytes(group.wasted_bytes)} extra)</span>
+        </div>
+        <button type="button" class="btn btn-secondary btn-sm btn-quarantine-group" ${initialMoveCount === 0 ? "disabled" : ""}>
+          Move ${initialMoveCount} marked → _Duplicates
+        </button>
+      </div>
+      <div class="dup-files">
+        ${group.files
+          .map((f) => {
+            const markedMove = !f.keep_suggested;
+            const thumb = f.is_image
+              ? `<img class="audit-thumb-zoom" src="/api/thumb?path=${encodeURIComponent(f.path)}&size=200" data-path="${esc(f.path)}" data-name="${esc(f.name)}" data-size="${f.size}" data-mtime="${f.mtime}" data-dims="${f.dimensions ? esc(f.dimensions.join("×")) : ""}" loading="lazy" alt="" title="Click to preview full size" />`
+              : "";
+            const dims = f.dimensions ? `<span class="pill">${f.dimensions[0]}×${f.dimensions[1]}</span>` : "";
+            const sideBadge =
+              f.side === "compare"
+                ? `<span class="pill pill-accent">In compare folder</span>`
+                : "";
+            const toggleClass = markedMove ? "pill pill-amber dup-toggle-btn" : "pill pill-green dup-toggle-btn";
+            const toggleLabel = markedMove ? "Move → _Duplicates" : "Keep";
+            return `
+              <div class="dup-file-card ${markedMove ? "marked-move" : ""}" data-path="${esc(f.path)}" data-move="${markedMove ? "1" : "0"}">
+                ${thumb}
+                <div style="min-width:0;flex:1;">
+                  <div class="mono" style="word-break:break-all;font-weight:550;">${esc(f.rel_path || f.name)}</div>
+                  <div class="muted" style="font-size:11px;margin:3px 0 5px;">${fmtBytes(f.size)} · ${fmtDate(f.mtime)}</div>
+                  <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;">
+                    <button type="button" class="${toggleClass}" title="Click to toggle Keep vs Move">${toggleLabel}</button>
+                    ${dims}
+                    ${sideBadge}
+                  </div>
                 </div>
-                <button class="btn btn-secondary btn-sm btn-quarantine-dup"
-                  data-root="${esc(audit.root)}"
-                  data-files='${esc(JSON.stringify(extras))}'>
-                  Move ${extras.length} extra copy(ies) → _Duplicates
-                </button>
               </div>
-              <div class="dup-files">
-                ${g.files
-                  .map((f) => {
-                    const thumb = f.is_image
-                      ? `<img src="/api/thumb?path=${encodeURIComponent(f.path)}&size=140" loading="lazy" alt="" />`
-                      : "";
-                    const tag = f.keep_suggested
-                      ? `<span class="pill pill-green">Keep</span>`
-                      : `<span class="pill pill-amber">Extra copy</span>`;
-                    return `
-                      <div class="dup-file-card">
-                        ${thumb}
-                        <div style="min-width:0;">
-                          <div class="mono" style="word-break:break-all;">${esc(f.name)}</div>
-                          <div class="muted" style="font-size:11px;margin:2px 0 4px;">${fmtDate(f.mtime)}</div>
-                          ${tag}
-                        </div>
-                      </div>
-                    `;
-                  })
-                  .join("")}
-              </div>
-            </div>
-          `;
-        })
-        .join("")
-    : `<p class="muted" style="margin:6px 0 0;">No exact duplicates among loose files.</p>`;
+            `;
+          })
+          .join("")}
+      </div>
+    </div>
+  `;
+}
 
-  const oddHtml = oddCount
-    ? audit.oddballs
+function renderAuditSection(audit, aIdx) {
+  const exactGroups = audit.duplicate_groups || [];
+  const nearGroups = audit.near_duplicate_groups || [];
+  const oddballs = audit.oddballs || [];
+
+  const allMarkedExact = exactGroups.flatMap((g) => g.files.filter((f) => !f.keep_suggested).map((f) => f.path));
+  const allMarkedNear = nearGroups.flatMap((g) => g.files.filter((f) => !f.keep_suggested).map((f) => f.path));
+  const totalMarked = allMarkedExact.length + allMarkedNear.length;
+
+  const scopeNote = audit.compare_root
+    ? `${audit.loose_count} file(s) vs ${audit.compare_count} in ${audit.compare_root}`
+    : `${audit.loose_count} file(s) scanned${audit.recursive ? " (recursive)" : " (loose only)"}`;
+
+  const dupsHtml = exactGroups.length
+    ? exactGroups.map((g, gIdx) => renderDuplicateGroupCard(g, audit.root, `ex-${aIdx}-${gIdx}`, false)).join("")
+    : `<p class="muted" style="margin:6px 0 0;">No exact duplicates found.</p>`;
+
+  const nearHtml = !audit.near_enabled
+    ? `<p class="muted" style="margin:6px 0 0;">Visual near-duplicate scan was turned off.</p>`
+    : nearGroups.length
+    ? nearGroups.map((g, gIdx) => renderDuplicateGroupCard(g, audit.root, `nr-${aIdx}-${gIdx}`, true)).join("")
+    : `<p class="muted" style="margin:6px 0 0;">No visual near-duplicates found at current sensitivity.</p>`;
+
+  const oddHtml = oddballs.length
+    ? oddballs
         .map((o) => {
           const btn = o.suggested_ext
             ? `<button class="btn btn-secondary btn-sm btn-add-ext" data-path="${esc(o.path)}" data-ext="${esc(o.suggested_ext)}">Rename → ${esc(o.name + o.suggested_ext)}</button>`
@@ -1041,7 +1318,7 @@ function renderAuditSection(audit) {
           return `
             <div class="oddball-row">
               <div>
-                <span class="mono" style="font-weight:600;">${esc(o.name)}</span>
+                <span class="mono" style="font-weight:600;">${esc(o.rel_path || o.name)}</span>
                 <span class="pill pill-accent" style="margin-left:8px;">${esc(o.label)}</span>
                 <span class="muted" style="margin-left:8px;">${fmtBytes(o.size)}</span>
               </div>
@@ -1052,25 +1329,38 @@ function renderAuditSection(audit) {
         .join("")
     : `<p class="muted" style="margin:6px 0 0;">No extensionless files found.</p>`;
 
+  const bulkBtn =
+    totalMarked > 0
+      ? `<button class="btn btn-primary btn-sm btn-quarantine-all" data-section="${aIdx}" data-root="${esc(audit.root)}">Move All Marked (${totalMarked}) → _Duplicates</button>`
+      : "";
+
   return `
-    <div class="card">
+    <div class="card audit-section-card" data-section="${aIdx}">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
         <div>
           <h2 style="margin:0;">${esc(audit.profile_name)}</h2>
-          <div class="muted" style="font-size:12px;">${esc(audit.root)} · ${audit.loose_count} loose files</div>
+          <div class="muted" style="font-size:12px;">${esc(audit.root)} · ${esc(scopeNote)}</div>
         </div>
-        <div style="display:flex;gap:8px;">
-          <span class="pill ${dupCount ? "pill-amber" : "pill-green"}">${dupCount} duplicate group(s)</span>
-          <span class="pill ${oddCount ? "pill-accent" : ""}">${oddCount} extensionless</span>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+          <span class="pill audit-badge-exact ${exactGroups.length ? "pill-amber" : "pill-green"}">${exactGroups.length} exact</span>
+          <span class="pill audit-badge-near ${nearGroups.length ? "pill-accent" : ""}">${nearGroups.length} visual near</span>
+          <span class="pill audit-badge-odd">${oddballs.length} no-ext</span>
+          ${bulkBtn}
         </div>
       </div>
 
       <div style="margin-top:14px;">
-        <div class="dest-group-title">Exact Duplicates</div>
+        <div class="dest-group-title">Exact Duplicates (Byte-Identical)</div>
         ${dupsHtml}
       </div>
 
-      <div style="margin-top:16px;">
+      <div style="margin-top:18px;">
+        <div class="dest-group-title">Visual Near-Duplicates (Resized / Re-Encoded Images)</div>
+        <p class="muted" style="font-size:12px;margin:3px 0 6px;">Click any <strong>Keep</strong> / <strong>Move</strong> badge to flip which copy stays, or click a thumbnail to zoom in.</p>
+        ${nearHtml}
+      </div>
+
+      <div style="margin-top:18px;">
         <div class="dest-group-title">Extensionless / Mystery Files</div>
         ${oddHtml}
       </div>
@@ -1078,11 +1368,105 @@ function renderAuditSection(audit) {
   `;
 }
 
+function pruneMovedAuditFiles(section, movedPaths) {
+  const movedSet = new Set(movedPaths);
+  section.querySelectorAll(".dup-file-card").forEach((card) => {
+    if (movedSet.has(card.dataset.path)) {
+      card.remove();
+    }
+  });
+
+  // Remove any group that now has fewer than 2 remaining files, update counts on others
+  section.querySelectorAll(".dup-group").forEach((grp) => {
+    const cards = grp.querySelectorAll(".dup-file-card");
+    if (cards.length < 2) {
+      grp.remove();
+      return;
+    }
+    const countEl = grp.querySelector(".dup-group-count");
+    if (countEl) countEl.textContent = `${cards.length} files`;
+    const marked = grp.querySelectorAll('.dup-file-card[data-move="1"]').length;
+    const grpBtn = grp.querySelector(".btn-quarantine-group");
+    if (grpBtn) {
+      grpBtn.disabled = marked === 0;
+      grpBtn.textContent = `Move ${marked} marked → _Duplicates`;
+    }
+  });
+
+  // Refresh section header pills & bulk button in place without re-scanning
+  const exactLeft = section.querySelectorAll('.dup-group[data-kind="exact"]').length;
+  const nearLeft = section.querySelectorAll('.dup-group[data-kind="near"]').length;
+  const exactBadge = section.querySelector(".audit-badge-exact");
+  const nearBadge = section.querySelector(".audit-badge-near");
+  if (exactBadge) {
+    exactBadge.textContent = `${exactLeft} exact`;
+    exactBadge.className = `pill audit-badge-exact ${exactLeft ? "pill-amber" : "pill-green"}`;
+  }
+  if (nearBadge) {
+    nearBadge.textContent = `${nearLeft} visual near`;
+    nearBadge.className = `pill audit-badge-near ${nearLeft ? "pill-accent" : ""}`;
+  }
+
+  const secMarked = section.querySelectorAll('.dup-file-card[data-move="1"]').length;
+  const allBtn = section.querySelector(".btn-quarantine-all");
+  if (allBtn) {
+    allBtn.disabled = secMarked === 0;
+    allBtn.textContent = `Move All Marked (${secMarked}) → _Duplicates`;
+  }
+}
+
 function wireAuditActions() {
-  $$(".btn-quarantine-dup").forEach((btn) => {
+  // Click any thumbnail in Audit to open full-size Lightbox
+  $$(".audit-thumb-zoom").forEach((img) => {
+    img.addEventListener("click", () => {
+      const dimsRaw = img.dataset.dims ? img.dataset.dims.split("×").map(Number) : null;
+      openLightbox({
+        path: img.dataset.path,
+        name: img.dataset.name,
+        kind: "image",
+        size: Number(img.dataset.size || 0),
+        mtime: Number(img.dataset.mtime || 0),
+        dimensions: dimsRaw,
+      });
+    });
+  });
+
+  // Toggle Keep vs Move on individual duplicate cards
+  $$(".dup-toggle-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const card = btn.closest(".dup-file-card");
+      const group = btn.closest(".dup-group");
+      const section = btn.closest(".audit-section-card");
+      const nowMove = card.dataset.move !== "1";
+      card.dataset.move = nowMove ? "1" : "0";
+      card.classList.toggle("marked-move", nowMove);
+      btn.className = nowMove ? "pill pill-amber dup-toggle-btn" : "pill pill-green dup-toggle-btn";
+      btn.textContent = nowMove ? "Move → _Duplicates" : "Keep";
+
+      const grpMarked = group.querySelectorAll('.dup-file-card[data-move="1"]').length;
+      const grpBtn = group.querySelector(".btn-quarantine-group");
+      if (grpBtn) {
+        grpBtn.disabled = grpMarked === 0;
+        grpBtn.textContent = `Move ${grpMarked} marked → _Duplicates`;
+      }
+
+      const secMarked = section.querySelectorAll('.dup-file-card[data-move="1"]').length;
+      const allBtn = section.querySelector(".btn-quarantine-all");
+      if (allBtn) {
+        allBtn.disabled = secMarked === 0;
+        allBtn.textContent = `Move All Marked (${secMarked}) → _Duplicates`;
+      }
+    });
+  });
+
+  // Per-group move button — updates DOM cleanly in place (no disruptive full rescan!)
+  $$(".btn-quarantine-group").forEach((btn) => {
     btn.addEventListener("click", async () => {
-      const files = JSON.parse(btn.dataset.files);
-      const root = btn.dataset.root;
+      const group = btn.closest(".dup-group");
+      const section = btn.closest(".audit-section-card");
+      const root = group.dataset.root;
+      const files = Array.from(group.querySelectorAll('.dup-file-card[data-move="1"]')).map((c) => c.dataset.path);
+      if (!files.length) return;
       btn.disabled = true;
       try {
         const receipt = await api("/api/audit/quarantine-duplicates", {
@@ -1093,8 +1477,36 @@ function wireAuditActions() {
           type: "success",
           undoRunId: receipt.run_id,
         });
-        await runAudit();
-        await loadOverview();
+        pruneMovedAuditFiles(section, files);
+        loadOverview();
+      } catch (err) {
+        toast(err.message, { type: "error" });
+        btn.disabled = false;
+      }
+    });
+  });
+
+  // Bulk "Move All Marked" button for the whole audit section
+  $$(".btn-quarantine-all").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const section = btn.closest(".audit-section-card");
+      const root = btn.dataset.root;
+      const files = Array.from(new Set(
+        Array.from(section.querySelectorAll('.dup-file-card[data-move="1"]')).map((c) => c.dataset.path)
+      ));
+      if (!files.length) return;
+      btn.disabled = true;
+      try {
+        const receipt = await api("/api/audit/quarantine-duplicates", {
+          method: "POST",
+          body: JSON.stringify({ root, files }),
+        });
+        toast(`Moved ${receipt.move_count} marked duplicate(s) to _Duplicates.`, {
+          type: "success",
+          undoRunId: receipt.run_id,
+        });
+        pruneMovedAuditFiles(section, files);
+        loadOverview();
       } catch (err) {
         toast(err.message, { type: "error" });
         btn.disabled = false;
@@ -1104,6 +1516,8 @@ function wireAuditActions() {
 
   $$(".btn-add-ext").forEach((btn) => {
     btn.addEventListener("click", async () => {
+      const row = btn.closest(".oddball-row");
+      const section = btn.closest(".audit-section-card");
       btn.disabled = true;
       try {
         const receipt = await api("/api/audit/rename-ext", {
@@ -1114,8 +1528,11 @@ function wireAuditActions() {
           type: "success",
           undoRunId: receipt.run_id,
         });
-        await runAudit();
-        await loadOverview();
+        if (row) row.remove();
+        const oddLeft = section ? section.querySelectorAll(".oddball-row").length : 0;
+        const oddBadge = section?.querySelector(".audit-badge-odd");
+        if (oddBadge) oddBadge.textContent = `${oddLeft} no-ext`;
+        loadOverview();
       } catch (err) {
         toast(err.message, { type: "error" });
         btn.disabled = false;
@@ -1189,6 +1606,8 @@ async function performUndo(runId) {
     await loadOverview();
     if ($("#tab-visual").classList.contains("active")) {
       await loadVisualFolder({ append: false });
+    } else if ($("#tab-audit").classList.contains("active")) {
+      await runAudit();
     }
   } catch (err) {
     toast(err.message, { type: "error" });
@@ -1338,6 +1757,19 @@ function initEvents() {
     }
   });
 
+  $("#btn-visual-to-audit").addEventListener("click", () => {
+    if (state.visualCurrentPath) {
+      openAuditForFolder(state.visualCurrentPath, { autoScan: true });
+    }
+  });
+
+  $("#btn-toggle-quickslice").addEventListener("click", () => toggleQuickSlicePanel());
+  $("#btn-close-quickslice").addEventListener("click", () => toggleQuickSlicePanel(false));
+  $$(".qs-preset-btn").forEach((btn) => {
+    btn.addEventListener("click", () => loadQuickSlicePlan(btn.dataset.preset));
+  });
+  $("#btn-apply-quickslice").addEventListener("click", applyQuickSlice);
+
   $("#btn-close-lightbox").addEventListener("click", closeLightbox);
   $("#lightbox").addEventListener("click", (e) => {
     if (e.target === $("#lightbox")) closeLightbox();
@@ -1358,6 +1790,12 @@ function initEvents() {
     if (e.key === "Enter") createNewVisualFolder();
   });
 
+  $("#audit-folder-select").addEventListener("change", () => {
+    if ($("#audit-folder-select").value !== state.auditCustomPath) {
+      state.auditCustomPath = null;
+    }
+    refreshAuditSubfolders();
+  });
   $("#btn-run-audit").addEventListener("click", runAudit);
   $("#btn-refresh-history").addEventListener("click", loadHistory);
 

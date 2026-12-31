@@ -3,17 +3,23 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import struct
+import threading
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
+
+from .config import DEFAULT_CACHE_DIR, is_hidden_name
 
 try:
     from PIL import Image, ImageOps
     HAS_PILLOW = True
 except ImportError:
     HAS_PILLOW = False
+
+_DHASH_CACHE_LOCK = threading.Lock()
 
 IMAGE_EXTENSIONS = {
     ".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".ico",
@@ -134,6 +140,35 @@ def detect_magic_type(path: Path) -> dict[str, str]:
     return {"kind": "binary", "label": "Binary file (unknown)", "suggested_ext": ""}
 
 
+def get_image_meta(path: Path) -> dict[str, Any]:
+    """Read image dimensions, camera EXIF flag, and EXIF date from headers without decoding pixels."""
+    info: dict[str, Any] = {"dimensions": None, "has_camera_exif": False, "exif_date": None}
+    if HAS_PILLOW:
+        try:
+            with Image.open(path) as img:
+                w, h = img.size
+                try:
+                    exif = img.getexif()
+                    if exif:
+                        if exif.get(274) in {5, 6, 7, 8}:
+                            w, h = h, w
+                        if exif.get(271) or exif.get(272):  # Make or Model
+                            info["has_camera_exif"] = True
+                        raw_date = exif.get(36867) or exif.get(306)  # DateTimeOriginal / DateTime
+                        if isinstance(raw_date, str) and len(raw_date) >= 10:
+                            info["exif_date"] = raw_date[:10]  # "YYYY:MM:DD"
+                except Exception:
+                    pass
+                info["dimensions"] = (int(w), int(h))
+                return info
+        except Exception:
+            pass
+
+    dims = get_image_dimensions(path)
+    info["dimensions"] = dims
+    return info
+
+
 def get_image_dimensions(path: Path) -> tuple[int, int] | None:
     """Return (width, height) from image headers without decoding pixel data."""
     if HAS_PILLOW:
@@ -176,8 +211,17 @@ def sha256_file(path: Path, chunk_size: int = 1024 * 1024) -> str:
     return h.hexdigest()
 
 
-def find_exact_duplicates(files: list[Path]) -> list[dict[str, Any]]:
-    """Find groups of byte-identical files using fast size bucketing + partial hash + full SHA-256."""
+def find_exact_duplicates(
+    files: list[Path],
+    *,
+    base_root: Path | None = None,
+    side_map: dict[Path, str] | None = None,
+) -> list[dict[str, Any]]:
+    """Find groups of byte-identical files using fast size bucketing + partial hash + full SHA-256.
+
+    When side_map is provided (mapping file Path -> 'source' | 'compare'), only groups that contain
+    at least one file from both sides are returned, and 'compare' (library) files are preferred to keep.
+    """
     by_size: dict[int, list[Path]] = defaultdict(list)
     for f in files:
         try:
@@ -192,6 +236,10 @@ def find_exact_duplicates(files: list[Path]) -> list[dict[str, Any]]:
     for size, candidates in by_size.items():
         if len(candidates) < 2:
             continue
+        if side_map is not None:
+            sides = {side_map.get(c, "source") for c in candidates}
+            if len(sides) < 2:
+                continue
         for f in candidates:
             try:
                 with f.open("rb") as fh:
@@ -205,6 +253,10 @@ def find_exact_duplicates(files: list[Path]) -> list[dict[str, Any]]:
     for (size, _), candidates in by_partial.items():
         if len(candidates) < 2:
             continue
+        if side_map is not None:
+            sides = {side_map.get(c, "source") for c in candidates}
+            if len(sides) < 2:
+                continue
         by_full: dict[str, list[Path]] = defaultdict(list)
         for f in candidates:
             try:
@@ -215,30 +267,307 @@ def find_exact_duplicates(files: list[Path]) -> list[dict[str, Any]]:
         for digest, dupes in by_full.items():
             if len(dupes) < 2:
                 continue
-            # Sort so the "original" (shortest name, oldest mtime) comes first
-            dupes.sort(key=lambda p: (len(p.name), p.stat().st_mtime, p.name.lower()))
+            if side_map is not None:
+                sides = {side_map.get(c, "source") for c in dupes}
+                if len(sides) < 2:
+                    continue
+                # In cross-folder compare mode, keep 'compare' (reference library) copies first
+                dupes.sort(key=lambda p: (0 if side_map.get(p) == "compare" else 1, len(p.name), p.stat().st_mtime, p.name.lower()))
+            else:
+                dupes.sort(key=lambda p: (len(p.name), p.stat().st_mtime, p.name.lower()))
+
             items = []
             for idx, p in enumerate(dupes):
                 st = p.stat(follow_symlinks=False)
                 ext = p.suffix.lower()
-                dims = get_image_dimensions(p) if ext in IMAGE_EXTENSIONS else None
+                dims = get_image_dimensions(p) if ext in IMAGE_EXTENSIONS and ext != ".svg" else None
+                rel_path = _rel_display(p, base_root)
+                side = side_map.get(p, "source") if side_map else "source"
+                if side_map is not None:
+                    keep = side == "compare"
+                else:
+                    keep = idx == 0
                 items.append({
                     "path": str(p),
                     "name": p.name,
+                    "rel_path": rel_path,
+                    "side": side,
                     "size": st.st_size,
                     "mtime": st.st_mtime,
                     "is_image": ext in IMAGE_EXTENSIONS,
                     "dimensions": list(dims) if dims else None,
-                    "keep_suggested": idx == 0,
+                    "keep_suggested": keep,
                 })
             groups.append({
                 "hash": digest[:16],
                 "size": size,
-                "wasted_bytes": size * (len(items) - 1),
+                "wasted_bytes": size * max(1, sum(1 for it in items if not it["keep_suggested"])),
                 "files": items,
             })
 
     groups.sort(key=lambda g: g["wasted_bytes"], reverse=True)
+    return groups
+
+
+def _rel_display(path: Path, base_root: Path | None) -> str:
+    if base_root is not None:
+        try:
+            rel = path.relative_to(base_root)
+            return str(rel)
+        except ValueError:
+            pass
+    return f"{path.parent.name}/{path.name}"
+
+
+def _load_dhash_cache(cache_dir: Path | None = None) -> tuple[dict[str, list[Any]], Path]:
+    c_dir = (cache_dir or DEFAULT_CACHE_DIR)
+    c_dir.mkdir(parents=True, exist_ok=True)
+    cache_file = c_dir / "dhash_cache.json"
+    if cache_file.is_file():
+        try:
+            data = json.loads(cache_file.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data, cache_file
+        except (OSError, json.JSONDecodeError):
+            pass
+    return {}, cache_file
+
+
+def _save_dhash_cache(cache: dict[str, list[Any]], cache_file: Path) -> None:
+    try:
+        # Keep cache bounded so it never grows unboundedly
+        if len(cache) > 50000:
+            trimmed = dict(list(cache.items())[-40000:])
+            cache = trimmed
+        tmp = cache_file.with_suffix(".tmp")
+        tmp.write_text(json.dumps(cache), encoding="utf-8")
+        os.replace(tmp, cache_file)
+    except OSError:
+        pass
+
+
+def compute_dhash(path: Path) -> tuple[int, int, int] | None:
+    """Compute a 64-bit perceptual difference hash (dHash) plus (width, height) using Pillow."""
+    if not HAS_PILLOW:
+        return None
+    try:
+        with Image.open(path) as img:
+            w, h = img.size
+            orientation = None
+            try:
+                exif = img.getexif()
+                if exif:
+                    orientation = exif.get(274)
+                    if orientation in {5, 6, 7, 8}:
+                        w, h = h, w
+            except Exception:
+                pass
+
+            if img.format == "JPEG":
+                img.draft("L", (64, 64))
+
+            small = img.convert("L").resize((9, 8), Image.Resampling.BILINEAR)
+            if orientation in {2, 3, 4, 5, 6, 7, 8}:
+                ops = {
+                    2: Image.Transpose.FLIP_LEFT_RIGHT,
+                    3: Image.Transpose.ROTATE_180,
+                    4: Image.Transpose.FLIP_TOP_BOTTOM,
+                    5: Image.Transpose.TRANSPOSE,
+                    6: Image.Transpose.ROTATE_270,
+                    7: Image.Transpose.TRANSVERSE,
+                    8: Image.Transpose.ROTATE_90,
+                }
+                op = ops.get(orientation)
+                if op is not None:
+                    # Re-resize after orientation fix for exact 9x8 layout
+                    small = img.convert("L").resize((16, 16), Image.Resampling.BILINEAR).transpose(op).resize((9, 8), Image.Resampling.BILINEAR)
+
+            pixels = list(small.getdata())
+            bits = 0
+            for row in range(8):
+                row_start = row * 9
+                for col in range(8):
+                    bits = (bits << 1) | (1 if pixels[row_start + col] > pixels[row_start + col + 1] else 0)
+            return bits, int(w), int(h)
+    except Exception:
+        return None
+
+
+def find_visual_near_duplicates(
+    files: list[Path],
+    *,
+    max_distance: int = 6,
+    exclude_paths: set[str] | None = None,
+    base_root: Path | None = None,
+    side_map: dict[Path, str] | None = None,
+    cache_dir: Path | None = None,
+) -> list[dict[str, Any]]:
+    """Find visually similar images via 64-bit dHash with 8-band candidate indexing."""
+    if not HAS_PILLOW:
+        return []
+
+    max_distance = max(0, min(int(max_distance), 14))
+    skip_set = exclude_paths or set()
+
+    img_files = [
+        f for f in files
+        if f.suffix.lower() in IMAGE_EXTENSIONS
+        and f.suffix.lower() != ".svg"
+        and str(f) not in skip_set
+    ]
+    if len(img_files) < 2:
+        return []
+
+    with _DHASH_CACHE_LOCK:
+        cache, cache_file = _load_dhash_cache(cache_dir)
+
+    dirty = False
+    entries: list[dict[str, Any]] = []
+    for f in img_files:
+        try:
+            st = f.stat(follow_symlinks=False)
+        except OSError:
+            continue
+        cache_key = f"{f}:{st.st_mtime_ns}:{st.st_size}"
+        cached = cache.get(cache_key)
+        if cached and len(cached) == 3:
+            dhash, w, h = int(cached[0]), int(cached[1]), int(cached[2])
+        else:
+            res = compute_dhash(f)
+            if res is None:
+                continue
+            dhash, w, h = res
+            cache[cache_key] = [dhash, w, h]
+            dirty = True
+
+        entries.append({
+            "path": f,
+            "dhash": dhash,
+            "w": w,
+            "h": h,
+            "pixels": w * h,
+            "aspect": w / max(h, 1),
+            "size": st.st_size,
+            "mtime": st.st_mtime,
+            "side": side_map.get(f, "source") if side_map else "source",
+        })
+
+    if dirty:
+        with _DHASH_CACHE_LOCK:
+            _save_dhash_cache(cache, cache_file)
+
+    n = len(entries)
+    if n < 2:
+        return []
+
+    # Candidate indexing: 8 bands of 8 bits guarantees every pair with Hamming distance <= 7
+    # shares at least one identical band. For looser thresholds (>7), fall back to direct scan when small.
+    candidate_pairs: set[tuple[int, int]] = set()
+    if max_distance <= 7:
+        bands: list[dict[int, list[int]]] = [defaultdict(list) for _ in range(8)]
+        for idx, e in enumerate(entries):
+            dh = e["dhash"]
+            for b in range(8):
+                chunk = (dh >> (b * 8)) & 0xFF
+                bands[b][chunk].append(idx)
+        for b in range(8):
+            for bucket in bands[b].values():
+                if len(bucket) < 2 or len(bucket) > 400:
+                    continue
+                for i in range(len(bucket)):
+                    a = bucket[i]
+                    for j in range(i + 1, len(bucket)):
+                        c = bucket[j]
+                        pair = (a, c) if a < c else (c, a)
+                        candidate_pairs.add(pair)
+    else:
+        limit_n = min(n, 1500)
+        for i in range(limit_n):
+            for j in range(i + 1, limit_n):
+                candidate_pairs.add((i, j))
+
+    # Union-Find clustering
+    parent = list(range(n))
+    pair_dists: dict[tuple[int, int], int] = {}
+
+    def find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def union(a: int, b: int) -> None:
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[rb] = ra
+
+    for i, j in candidate_pairs:
+        ea, eb = entries[i], entries[j]
+        if side_map is not None and ea["side"] == eb["side"]:
+            continue
+        # Guard against matching very different aspect ratios (e.g. wide banner vs tall portrait)
+        aspect_ratio = max(ea["aspect"], eb["aspect"]) / max(min(ea["aspect"], eb["aspect"]), 0.01)
+        if aspect_ratio > 1.35:
+            continue
+        dist = (ea["dhash"] ^ eb["dhash"]).bit_count()
+        if dist <= max_distance:
+            union(i, j)
+            pair_dists[(i, j)] = dist
+
+    clusters: dict[int, list[int]] = defaultdict(list)
+    for idx in range(n):
+        clusters[find(idx)].append(idx)
+
+    groups: list[dict[str, Any]] = []
+    for members in clusters.values():
+        if len(members) < 2:
+            continue
+        if side_map is not None:
+            sides = {entries[m]["side"] for m in members}
+            if len(sides) < 2:
+                continue
+
+        # Estimate best similarity in cluster
+        min_dist = max_distance
+        for i_pos in range(len(members)):
+            for j_pos in range(i_pos + 1, len(members)):
+                a, b = members[i_pos], members[j_pos]
+                d = (entries[a]["dhash"] ^ entries[b]["dhash"]).bit_count()
+                if d < min_dist:
+                    min_dist = d
+        similarity_pct = round((1.0 - (min_dist / 64.0)) * 100)
+
+        # Sort highest resolution first, then largest file size (or compare-side first in cross-folder mode)
+        if side_map is not None:
+            members.sort(key=lambda m: (0 if entries[m]["side"] == "compare" else 1, -entries[m]["pixels"], -entries[m]["size"]))
+        else:
+            members.sort(key=lambda m: (-entries[m]["pixels"], -entries[m]["size"], len(entries[m]["path"].name)))
+
+        group_files = []
+        for rank, m in enumerate(members):
+            e = entries[m]
+            keep = (e["side"] == "compare") if side_map is not None else (rank == 0)
+            group_files.append({
+                "path": str(e["path"]),
+                "name": e["path"].name,
+                "rel_path": _rel_display(e["path"], base_root),
+                "side": e["side"],
+                "size": e["size"],
+                "mtime": e["mtime"],
+                "is_image": True,
+                "dimensions": [e["w"], e["h"]],
+                "keep_suggested": keep,
+            })
+
+        wasted = sum(it["size"] for it in group_files if not it["keep_suggested"])
+        groups.append({
+            "similarity_pct": similarity_pct,
+            "distance": min_dist,
+            "wasted_bytes": wasted,
+            "files": group_files,
+        })
+
+    groups.sort(key=lambda g: (-g["similarity_pct"], -g["wasted_bytes"]))
     return groups
 
 

@@ -31,9 +31,11 @@ from .detector import (
 )
 from .executor import execute_moves, list_history, undo_run
 from .planner import (
+    build_folder_audit,
     build_overview,
     build_profile_audit,
     build_profile_plan,
+    build_quick_slice_plan,
     list_loose_files,
     list_subfolders,
 )
@@ -161,6 +163,8 @@ class HomecleanHandler(BaseHTTPRequestHandler):
                 self._handle_visual_list(query)
             elif route == "/api/browse":
                 self._handle_browse(query)
+            elif route == "/api/quick-slice/plan":
+                self._handle_quick_slice_plan(query)
             elif route == "/api/audit":
                 self._handle_audit(query)
             elif route == "/api/thumb":
@@ -426,6 +430,29 @@ class HomecleanHandler(BaseHTTPRequestHandler):
             "loose_bytes": loose_bytes,
         })
 
+    def _handle_quick_slice_plan(self, query: dict[str, list[str]]) -> None:
+        cfg = self.server.get_config()
+        allowed = get_allowed_roots(cfg)
+        raw_path = query.get("path", [""])[0]
+        preset = query.get("preset", ["by_image_smart"])[0]
+
+        if not raw_path:
+            self._send_json({"error": "path is required."}, status=400)
+            return
+
+        target = Path(raw_path).expanduser().resolve()
+        if not target.is_dir() or not is_within_allowed_roots(target, allowed):
+            self._send_json({"error": "Directory not found or outside allowed roots."}, status=403)
+            return
+
+        try:
+            plan = build_quick_slice_plan(target, preset, cfg.get("settings", {}))
+        except ValueError as exc:
+            self._send_json({"error": str(exc)}, status=400)
+            return
+
+        self._send_json(plan)
+
     def _handle_visual_list(self, query: dict[str, list[str]]) -> None:
         cfg = self.server.get_config()
         allowed = get_allowed_roots(cfg)
@@ -641,18 +668,74 @@ class HomecleanHandler(BaseHTTPRequestHandler):
 
     def _handle_audit(self, query: dict[str, list[str]]) -> None:
         cfg = self.server.get_config()
+        allowed = get_allowed_roots(cfg)
         settings = cfg.get("settings", {})
+
+        raw_path = query.get("path", [""])[0]
+        raw_compare = query.get("compare_path", [""])[0]
         profile_id = query.get("profile", [""])[0]
+        recursive = query.get("recursive", ["0"])[0] == "1"
+        near_enabled = query.get("near", ["1"])[0] == "1"
+        threshold = max(0, min(int(query.get("threshold", ["6"])[0] or 6), 14))
+        compare_recursive = query.get("compare_recursive", ["1"])[0] == "1"
+
+        compare_path: Path | None = None
+        if raw_compare:
+            compare_path = Path(raw_compare).expanduser().resolve()
+            if not compare_path.is_dir() or not is_within_allowed_roots(compare_path, allowed):
+                self._send_json({"error": "Compare folder not found or outside allowed roots."}, status=403)
+                return
+
+        if raw_path:
+            target = Path(raw_path).expanduser().resolve()
+            if not target.is_dir() or not is_within_allowed_roots(target, allowed):
+                self._send_json({"error": "Folder not found or outside allowed roots."}, status=403)
+                return
+            crumbs, _, root_name = self._build_breadcrumbs(target, cfg)
+            label = " / ".join(c["name"] for c in crumbs)
+            audit = build_folder_audit(
+                target,
+                settings,
+                label=label,
+                recursive=recursive,
+                near_duplicates=near_enabled,
+                max_distance=threshold,
+                compare_folder=compare_path,
+                compare_recursive=compare_recursive,
+                cache_dir=self.server.cache_dir,
+            )
+            self._send_json({"audits": [audit]})
+            return
 
         if profile_id and profile_id != "all":
             matches = [p for p in cfg.get("profiles", []) if p["id"] == profile_id]
             if not matches:
                 self._send_json({"error": "Profile not found."}, status=404)
                 return
-            self._send_json({"audits": [build_profile_audit(matches[0], settings)]})
+            audit = build_profile_audit(
+                matches[0],
+                settings,
+                recursive=recursive,
+                near_duplicates=near_enabled,
+                max_distance=threshold,
+                compare_folder=compare_path,
+                compare_recursive=compare_recursive,
+                cache_dir=self.server.cache_dir,
+            )
+            self._send_json({"audits": [audit]})
             return
 
-        audits = [build_profile_audit(p, settings) for p in cfg.get("profiles", [])]
+        audits = [
+            build_profile_audit(
+                p,
+                settings,
+                recursive=recursive,
+                near_duplicates=near_enabled,
+                max_distance=threshold,
+                cache_dir=self.server.cache_dir,
+            )
+            for p in cfg.get("profiles", [])
+        ]
         self._send_json({"audits": audits})
 
     def _handle_quarantine_duplicates(self, body: dict[str, Any]) -> None:

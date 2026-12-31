@@ -551,6 +551,67 @@ body {
   margin-top: 16px;
 }
 
+/* Quick-Slice Drawer */
+.quickslice-panel {
+  margin-bottom: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  border-color: rgba(91, 140, 255, 0.35);
+}
+
+.quickslice-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.quickslice-presets {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.qs-preset-btn.active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+.quickslice-summary-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+
+.bucket-toggle-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  border: 1px solid rgba(91, 140, 255, 0.5);
+  color: #cfe0ff;
+  cursor: pointer;
+  transition: all 0.1s ease;
+}
+
+.bucket-toggle-pill.off {
+  background: var(--bg-elev);
+  border-color: var(--border);
+  color: var(--muted);
+  opacity: 0.6;
+  text-decoration: line-through;
+}
+
 .visual-layout {
   display: grid;
   grid-template-columns: 1fr 290px;
@@ -928,6 +989,40 @@ body {
 .dest-count { font-size: 11px; color: var(--muted); flex-shrink: 0; }
 
 /* Audit */
+.audit-controls-card {
+  margin-bottom: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.audit-controls-grid {
+  display: grid;
+  grid-template-columns: 1.5fr 1.1fr 0.8fr;
+  gap: 12px;
+  align-items: end;
+}
+
+@media (max-width: 880px) {
+  .audit-controls-grid { grid-template-columns: 1fr; }
+}
+
+.audit-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.audit-options-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
 .audit-stack, .history-stack {
   display: flex;
   flex-direction: column;
@@ -953,7 +1048,7 @@ body {
 
 .dup-files {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(270px, 1fr));
   gap: 10px;
 }
 
@@ -962,18 +1057,31 @@ body {
   gap: 10px;
   align-items: center;
   background: var(--bg-card);
-  border: 1px solid var(--border);
+  border: 1.5px solid var(--border);
   border-radius: 7px;
-  padding: 8px;
+  padding: 9px;
+  transition: border-color 0.1s ease;
+}
+
+.dup-file-card.marked-move {
+  border-color: rgba(242, 183, 73, 0.55);
+  background: rgba(242, 183, 73, 0.05);
 }
 
 .dup-file-card img {
-  width: 56px;
-  height: 56px;
+  width: 72px;
+  height: 72px;
   object-fit: cover;
-  border-radius: 5px;
+  border-radius: 6px;
   background: #0d1016;
   flex-shrink: 0;
+  cursor: zoom-in;
+}
+
+.dup-toggle-btn {
+  cursor: pointer;
+  border: none;
+  font-family: inherit;
 }
 
 .oddball-row {

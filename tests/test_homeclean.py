@@ -306,6 +306,159 @@ class HomecleanTests(unittest.TestCase):
             server.shutdown()
             server.server_close()
 
+    def test_quick_slice_presets_and_api(self) -> None:
+        from PIL import Image
+        from homeclean.planner import build_quick_slice_plan
+
+        slice_dir = self.pics / "MixedDump"
+        slice_dir.mkdir()
+        Image.new("RGB", (1920, 1080), (10, 20, 30)).save(slice_dir / "hero_bg.jpg", format="JPEG")
+        Image.new("RGB", (128, 128), (10, 20, 30)).save(slice_dir / "tiny_icon.png", format="PNG")
+        Image.new("RGB", (800, 1200), (10, 20, 30)).save(slice_dir / "vertical.jpg", format="JPEG")
+        Image.new("RGB", (600, 600), (10, 20, 30)).save(slice_dir / "avatar.png", format="PNG")
+        Image.new("RGB", (1280, 720), (10, 20, 30)).save(slice_dir / "Screenshot_2026.png", format="PNG")
+        Image.new("RGB", (1280, 720), (10, 20, 30)).save(slice_dir / "PXL_20260101_120000.jpg", format="JPEG")
+        (slice_dir / "vector.svg").write_text("<svg></svg>", encoding="utf-8")
+        (slice_dir / "notes.pdf").write_bytes(b"%PDF-1.4")
+
+        cfg, _ = load_config(self.cfg_path)
+        smart = build_quick_slice_plan(slice_dir, "by_image_smart", cfg["settings"])
+        by_name = {m["name"]: m["dest_folder"] for m in smart["moves"]}
+        self.assertEqual(by_name["hero_bg.jpg"], "Wallpapers")
+        self.assertEqual(by_name["tiny_icon.png"], "Tiny & Icons")
+        self.assertEqual(by_name["vertical.jpg"], "Portrait")
+        self.assertEqual(by_name["avatar.png"], "Square")
+        self.assertEqual(by_name["Screenshot_2026.png"], "Screenshots")
+        self.assertEqual(by_name["PXL_20260101_120000.jpg"], "Camera Shots")
+        self.assertEqual(by_name["vector.svg"], "Design & Vector")
+        self.assertEqual(smart["unmatched_count"], 1)  # notes.pdf
+
+        by_type = build_quick_slice_plan(slice_dir, "by_type", cfg["settings"])
+        self.assertEqual(by_type["by_destination"].get("Documents"), 1)
+        self.assertEqual(by_type["by_destination"].get("Images"), 7)
+
+        by_ym = build_quick_slice_plan(slice_dir, "by_year_month", cfg["settings"])
+        self.assertEqual(by_ym["move_count"], 8)
+
+        # Verify HTTP endpoint + path boundary check
+        server = HomecleanServer(
+            ("127.0.0.1", 0),
+            config_path=self.cfg_path,
+            data_dir=self.data_dir,
+            cache_dir=self.cache_dir,
+        )
+        port = server.server_address[1]
+        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t.start()
+        try:
+            q = urllib.parse.urlencode({"path": str(slice_dir), "preset": "by_image_smart"})
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/quick-slice/plan?{q}") as resp:
+                pdata = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(pdata["move_count"], 7)
+
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(f"http://127.0.0.1:{port}/api/quick-slice/plan?path=/etc&preset=by_type")
+            self.assertEqual(ctx.exception.code, 403)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_deeper_duplicates_visual_recursive_and_cross_folder(self) -> None:
+        from PIL import Image, ImageDraw
+        from homeclean.planner import build_folder_audit
+
+        # Build a distinctive image (gradient + shapes) so dHash has strong structure
+        img_a = Image.new("RGB", (800, 600), (20, 40, 80))
+        draw_a = ImageDraw.Draw(img_a)
+        draw_a.rectangle([50, 50, 380, 520], fill=(230, 180, 40))
+        draw_a.ellipse([420, 120, 740, 480], fill=(40, 210, 140))
+
+        # Distinct unrelated image (opposite light/dark pattern)
+        img_b = Image.new("RGB", (800, 600), (240, 240, 240))
+        draw_b = ImageDraw.Draw(img_b)
+        draw_b.rectangle([420, 40, 760, 560], fill=(15, 15, 25))
+        draw_b.polygon([(40, 550), (350, 50), (380, 550)], fill=(190, 30, 60))
+
+        sub_dir = self.pics / "Camera Shots"
+        hi_res = sub_dir / "scene_hires.png"
+        lo_res = self.pics / "ToSort" / "scene_compressed.jpg"
+        unrelated = self.pics / "ToSort" / "other_scene.png"
+        dl_copy = self.dl / "_Sorted" / "Images" / "scene_download.jpg"
+        quarantined = self.pics / "_Duplicates" / "ignored_copy.png"
+        quarantined.parent.mkdir(exist_ok=True)
+
+        img_a.save(hi_res, format="PNG")
+        img_a.resize((400, 300)).save(lo_res, format="JPEG", quality=75)
+        img_a.resize((400, 300)).save(dl_copy, format="JPEG", quality=80)
+        img_a.save(quarantined, format="PNG")
+        img_b.save(unrelated, format="PNG")
+
+        cfg, _ = load_config(self.cfg_path)
+
+        # 1. Recursive scan inside Pictures finds visual near-duplicate across subfolders,
+        # skips _Duplicates, and suggests keeping the high-res PNG
+        audit = build_folder_audit(
+            self.pics,
+            cfg["settings"],
+            recursive=True,
+            near_duplicates=True,
+            max_distance=6,
+            cache_dir=self.cache_dir,
+        )
+        near_groups = audit["near_duplicate_groups"]
+        self.assertEqual(len(near_groups), 1)
+        names_in_group = [f["name"] for f in near_groups[0]["files"]]
+        self.assertEqual(names_in_group, ["scene_hires.png", "scene_compressed.jpg"])
+        self.assertTrue(near_groups[0]["files"][0]["keep_suggested"])
+        self.assertFalse(near_groups[0]["files"][1]["keep_suggested"])
+        self.assertNotIn("ignored_copy.png", names_in_group)
+        self.assertNotIn("other_scene.png", names_in_group)
+
+        # 2. Cross-folder compare: Downloads/_Sorted/Images vs Pictures (recursive)
+        cross = build_folder_audit(
+            self.dl / "_Sorted" / "Images",
+            cfg["settings"],
+            recursive=False,
+            near_duplicates=True,
+            max_distance=6,
+            compare_folder=self.pics,
+            compare_recursive=True,
+            cache_dir=self.cache_dir,
+        )
+        self.assertEqual(len(cross["near_duplicate_groups"]), 1)
+        cross_files = cross["near_duplicate_groups"][0]["files"]
+        dl_entry = [f for f in cross_files if f["name"] == "scene_download.jpg"][0]
+        self.assertEqual(dl_entry["side"], "source")
+        self.assertFalse(dl_entry["keep_suggested"])
+
+        # 3. Verify HTTP /api/audit with path + compare_path + boundary check
+        server = HomecleanServer(
+            ("127.0.0.1", 0),
+            config_path=self.cfg_path,
+            data_dir=self.data_dir,
+            cache_dir=self.cache_dir,
+        )
+        port = server.server_address[1]
+        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t.start()
+        try:
+            q = urllib.parse.urlencode({
+                "path": str(self.dl / "_Sorted" / "Images"),
+                "compare_path": str(self.pics),
+                "near": "1",
+                "threshold": "6",
+            })
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/audit?{q}") as resp:
+                adata = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(len(adata["audits"][0]["near_duplicate_groups"]), 1)
+
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(f"http://127.0.0.1:{port}/api/audit?path=/etc")
+            self.assertEqual(ctx.exception.code, 403)
+        finally:
+            server.shutdown()
+            server.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

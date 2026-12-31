@@ -4,15 +4,19 @@ from __future__ import annotations
 
 import os
 import re
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from .config import expand_path, is_hidden_name
 from .detector import (
+    AUDIO_EXTENSIONS,
     IMAGE_EXTENSIONS,
     VIDEO_EXTENSIONS,
     detect_magic_type,
     find_exact_duplicates,
+    find_visual_near_duplicates,
+    get_image_meta,
     sha256_file,
 )
 
@@ -334,23 +338,142 @@ def build_overview(config: dict[str, Any]) -> list[dict[str, Any]]:
     return overview
 
 
-def build_profile_audit(profile: dict[str, Any], settings: dict[str, Any]) -> dict[str, Any]:
-    """Find exact duplicates and extensionless/oddball files in a profile's loose files."""
-    root = expand_path(profile["path"])
-    ignore_ext = set(settings.get("ignore_extensions", [])) | set(profile.get("ignore_extensions", []))
-    ignore_names = set(settings.get("ignore_names", [])) | set(profile.get("ignore_names", []))
+def list_files_in_folder(
+    folder: Path,
+    *,
+    recursive: bool = False,
+    ignore_extensions: set[str] | None = None,
+    ignore_names: set[str] | None = None,
+    skip_dirs: set[str] | None = None,
+) -> list[Path]:
+    """Return non-hidden, non-symlink files in folder (optionally recursing into subfolders)."""
+    if not recursive:
+        return list_loose_files(folder, ignore_extensions, ignore_names)
 
-    files = list_loose_files(root, ignore_ext, ignore_names)
-    duplicates = find_exact_duplicates(files)
+    if not folder.is_dir():
+        return []
+
+    ign_ext = {e.lower() for e in (ignore_extensions or set())}
+    ign_names = set(ignore_names or set())
+    skip_dir_names = set(skip_dirs or set())
+    results: list[Path] = []
+
+    stack = [folder]
+    while stack:
+        current = stack.pop()
+        try:
+            with os.scandir(current) as it:
+                for entry in it:
+                    name = entry.name
+                    if is_hidden_name(name) or name in ign_names or entry.is_symlink():
+                        continue
+                    if entry.is_dir(follow_symlinks=False):
+                        if name not in skip_dir_names:
+                            stack.append(Path(entry.path))
+                    elif entry.is_file(follow_symlinks=False):
+                        ext = Path(name).suffix.lower()
+                        if ext and ext in ign_ext:
+                            continue
+                        results.append(Path(entry.path))
+        except OSError:
+            continue
+
+    results.sort(key=lambda p: str(p).lower())
+    return results
+
+
+def build_folder_audit(
+    folder: Path,
+    settings: dict[str, Any],
+    *,
+    label: str | None = None,
+    profile_id: str = "",
+    recursive: bool = False,
+    near_duplicates: bool = True,
+    max_distance: int = 6,
+    compare_folder: Path | None = None,
+    compare_recursive: bool = True,
+    ignore_extensions: set[str] | None = None,
+    ignore_names: set[str] | None = None,
+    cache_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Audit any folder for exact duplicates, visual near-duplicates, and extensionless files."""
+    root = folder.resolve()
+    ign_ext = set(settings.get("ignore_extensions", [])) | set(ignore_extensions or set())
+    ign_names = set(settings.get("ignore_names", [])) | set(ignore_names or set())
+    skip_dirs = {
+        settings.get("duplicates_folder", "_Duplicates"),
+        settings.get("trash_folder", "_TrashReview"),
+    }
+
+    source_files = list_files_in_folder(
+        root,
+        recursive=recursive,
+        ignore_extensions=ign_ext,
+        ignore_names=ign_names,
+        skip_dirs=skip_dirs,
+    )
+
+    side_map: dict[Path, str] | None = None
+    scan_files = list(source_files)
+    compare_resolved: Path | None = None
+    compare_count = 0
+
+    if compare_folder is not None:
+        compare_resolved = compare_folder.resolve()
+        if compare_resolved != root and compare_resolved.is_dir():
+            compare_files = list_files_in_folder(
+                compare_resolved,
+                recursive=compare_recursive,
+                ignore_extensions=ign_ext,
+                ignore_names=ign_names,
+                skip_dirs=skip_dirs,
+            )
+            source_set = set(source_files)
+            compare_only = [f for f in compare_files if f not in source_set]
+            compare_count = len(compare_only)
+            side_map = {f: "source" for f in source_files}
+            for f in compare_only:
+                side_map[f] = "compare"
+            scan_files = source_files + compare_only
+
+    exact_dupes = find_exact_duplicates(
+        scan_files,
+        base_root=root if compare_resolved is None else None,
+        side_map=side_map,
+    )
+
+    # Exclude exact-duplicate extra copies from near-duplicate scan so the same pair isn't reported twice
+    exact_extra_paths = {
+        f["path"]
+        for g in exact_dupes
+        for f in g["files"]
+        if not f["keep_suggested"]
+    }
+
+    near_dupes: list[dict[str, Any]] = []
+    if near_duplicates:
+        near_dupes = find_visual_near_duplicates(
+            scan_files,
+            max_distance=max_distance,
+            exclude_paths=exact_extra_paths,
+            base_root=root if compare_resolved is None else None,
+            side_map=side_map,
+            cache_dir=cache_dir,
+        )
 
     oddballs: list[dict[str, Any]] = []
-    for f in files:
+    for f in source_files:
         if f.suffix == "":
-            st = f.stat(follow_symlinks=False)
+            try:
+                st = f.stat(follow_symlinks=False)
+            except OSError:
+                continue
             detected = detect_magic_type(f)
             oddballs.append({
                 "path": str(f),
                 "name": f.name,
+                "rel_path": str(f.relative_to(root)) if recursive else f.name,
                 "size": st.st_size,
                 "mtime": st.st_mtime,
                 "kind": detected["kind"],
@@ -359,10 +482,201 @@ def build_profile_audit(profile: dict[str, Any], settings: dict[str, Any]) -> di
             })
 
     return {
-        "profile_id": profile["id"],
-        "profile_name": profile["name"],
+        "profile_id": profile_id,
+        "profile_name": label or root.name,
         "root": str(root),
-        "loose_count": len(files),
-        "duplicate_groups": duplicates,
+        "compare_root": str(compare_resolved) if compare_resolved else None,
+        "recursive": recursive,
+        "near_enabled": near_duplicates,
+        "loose_count": len(source_files),
+        "compare_count": compare_count,
+        "duplicate_groups": exact_dupes,
+        "near_duplicate_groups": near_dupes,
         "oddballs": oddballs,
+    }
+
+
+def build_profile_audit(profile: dict[str, Any], settings: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
+    """Find exact duplicates, optional near-duplicates, and extensionless files in a profile."""
+    root = expand_path(profile["path"])
+    return build_folder_audit(
+        root,
+        settings,
+        label=profile["name"],
+        profile_id=profile["id"],
+        ignore_extensions=set(profile.get("ignore_extensions", [])),
+        ignore_names=set(profile.get("ignore_names", [])),
+        **kwargs,
+    )
+
+
+WALLPAPER_RESOLUTIONS = {
+    (1920, 1080), (2560, 1440), (3840, 2160), (2560, 1080),
+    (3440, 1440), (5120, 1440), (5120, 2880), (1366, 768),
+    (1600, 900), (1920, 1200), (2560, 1600), (2880, 1800),
+}
+
+QUICK_SLICE_TYPE_BUCKETS = {
+    "Documents": {".pdf", ".doc", ".docx", ".txt", ".md", ".rtf", ".odt", ".xls", ".xlsx", ".csv", ".ppt", ".pptx", ".epub"},
+    "Archives": {".zip", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".7z", ".rar", ".zst"},
+    "Installers": {".deb", ".rpm", ".appimage", ".flatpakref", ".iso", ".img", ".dmg", ".exe", ".msi", ".pkg"},
+    "Code": {".py", ".js", ".ts", ".jsx", ".tsx", ".sh", ".zsh", ".bash", ".json", ".yaml", ".yml", ".toml", ".xml", ".html", ".css", ".sql", ".rs", ".go", ".c", ".cpp", ".h"},
+    "Design": {".psd", ".xcf", ".ai", ".fig", ".sketch", ".blend", ".pat", ".abr", ".eps"},
+}
+
+SCREENSHOT_RE = re.compile(r"^(screenshot|screencast|capture|screen[_ -]?shot)", re.IGNORECASE)
+CAMERA_NAME_RE = re.compile(r"^((IMG|PXL|DSC|DCIM|MVIMG)_\d|\d{8}_\d{6})", re.IGNORECASE)
+
+
+def _extract_year_month(file_path: Path, exif_date: str | None) -> tuple[str, str]:
+    if exif_date and len(exif_date) >= 7:
+        parts = exif_date.replace("-", ":").split(":")
+        if len(parts) >= 2 and parts[0].isdigit() and len(parts[0]) == 4 and parts[1].isdigit():
+            y, m = parts[0], parts[1].zfill(2)
+            if 1990 <= int(y) <= 2100 and 1 <= int(m) <= 12:
+                return y, m
+    dt = datetime.fromtimestamp(file_path.stat(follow_symlinks=False).st_mtime)
+    return f"{dt.year:04d}", f"{dt.month:02d}"
+
+
+def _classify_quick_slice(file_path: Path, preset: str) -> tuple[str | None, str]:
+    """Return (relative_destination_folder, bucket_reason) for a loose file under a Quick-Slice preset."""
+    ext = file_path.suffix.lower()
+    name = file_path.name
+
+    if preset == "by_type":
+        if ext in IMAGE_EXTENSIONS:
+            return "Images", "Image"
+        if ext in VIDEO_EXTENSIONS:
+            return "Videos", "Video"
+        if ext in AUDIO_EXTENSIONS:
+            return "Audio", "Audio"
+        for bucket, exts in QUICK_SLICE_TYPE_BUCKETS.items():
+            if ext in exts:
+                return bucket, bucket
+        if ext:
+            return "Other", "Other extension"
+        return None, "No extension"
+
+    if preset == "by_image_smart":
+        if ext in {".psd", ".xcf", ".ai", ".eps", ".pat", ".svg"}:
+            return "Design & Vector", "Design/Vector format"
+        if ext == ".gif":
+            return "Animated", "Animated GIF"
+        if ext == ".ico":
+            return "Tiny & Icons", "Icon file"
+        if ext not in IMAGE_EXTENSIONS:
+            return None, "Non-image"
+
+        if SCREENSHOT_RE.search(name):
+            return "Screenshots", "Screenshot filename"
+
+        meta = get_image_meta(file_path)
+        dims = meta["dimensions"]
+
+        if CAMERA_NAME_RE.search(name) or meta["has_camera_exif"]:
+            return "Camera Shots", "Camera EXIF / filename"
+
+        if dims:
+            w, h = dims
+            if w <= 320 and h <= 320:
+                return "Tiny & Icons", f"Small ({w}×{h})"
+            if (w, h) in WALLPAPER_RESOLUTIONS:
+                return "Wallpapers", f"Wallpaper ({w}×{h})"
+            ratio = w / max(h, 1)
+            if 0.9 <= ratio <= 1.1:
+                return "Square", f"Square ({w}×{h})"
+            if h > w * 1.15:
+                return "Portrait", f"Portrait ({w}×{h})"
+            return "Landscape", f"Landscape ({w}×{h})"
+
+        return "Other Images", "Image"
+
+    if preset in {"by_year", "by_year_month"}:
+        exif_date = None
+        if ext in IMAGE_EXTENSIONS and ext != ".svg":
+            exif_date = get_image_meta(file_path).get("exif_date")
+        year, month = _extract_year_month(file_path, exif_date)
+        if preset == "by_year":
+            return year, f"Year {year}"
+        return f"{year}/{year}-{month}", f"{year}-{month}"
+
+    raise ValueError(f"Unknown Quick-Slice preset: {preset}")
+
+
+def build_quick_slice_plan(
+    folder: Path,
+    preset: str,
+    settings: dict[str, Any],
+) -> dict[str, Any]:
+    """Generate a non-destructive dry-run Quick-Slice plan for loose files in any folder."""
+    root = folder.resolve()
+    ignore_ext = set(settings.get("ignore_extensions", []))
+    ignore_names = set(settings.get("ignore_names", []))
+    collision_mode = settings.get("collision_mode", "rename")
+    duplicates_folder = settings.get("duplicates_folder", "_Duplicates")
+
+    files = list_loose_files(root, ignore_ext, ignore_names)
+    planned_targets: set[Path] = set()
+    moves: list[dict[str, Any]] = []
+    unmatched: list[dict[str, Any]] = []
+    by_destination: dict[str, int] = {}
+
+    for f in files:
+        st = f.stat(follow_symlinks=False)
+        rel_dest, reason = _classify_quick_slice(f, preset)
+        if not rel_dest:
+            unmatched.append({
+                "source": str(f),
+                "name": f.name,
+                "size": st.st_size,
+                "ext": f.suffix.lower() or "(none)",
+            })
+            continue
+
+        dest_dir = (root / rel_dest).resolve()
+        try:
+            dest_dir.relative_to(root)
+        except ValueError:
+            continue
+
+        dup_dir = (root / duplicates_folder).resolve()
+        target_path, status = resolve_destination_path(
+            f,
+            dest_dir,
+            planned_targets,
+            collision_mode=collision_mode,
+            duplicates_dir=dup_dir,
+        )
+        if target_path is None:
+            continue
+
+        planned_targets.add(target_path)
+        rel_display = str(target_path.parent.relative_to(root))
+        by_destination[rel_display] = by_destination.get(rel_display, 0) + 1
+
+        moves.append({
+            "source": str(f),
+            "destination": str(target_path),
+            "name": f.name,
+            "dest_name": target_path.name,
+            "dest_folder": rel_display,
+            "dest_exists": target_path.parent.exists(),
+            "rule_id": f"qs_{preset}",
+            "rule_name": reason,
+            "size": st.st_size,
+            "status": status,
+        })
+
+    return {
+        "folder": str(root),
+        "folder_name": root.name,
+        "preset": preset,
+        "total_loose": len(files),
+        "move_count": len(moves),
+        "unmatched_count": len(unmatched),
+        "total_move_bytes": sum(m["size"] for m in moves),
+        "by_destination": by_destination,
+        "moves": moves,
+        "unmatched": unmatched,
     }
