@@ -2,6 +2,16 @@
 
 All notable changes to `homeclean` are documented in this file.
 
+## [0.3.2] - 2027-01-01
+
+### Added
+- **Per-group Keep All & Mark All buttons:** Flip every file in a duplicate group to `Keep` or `Move → _Duplicates` in one click while preserving default smart suggestions on scan.
+- **Collapsible Duplicate Groups:** Click the `▾` / `▸` toggle next to each group's file count (or **Collapse All / Expand All**) to collapse large groups cleanly while reviewing.
+- **Lightbox Left/Right Comparison Arrows:** Added `‹` / `›` buttons and `←` / `→` keyboard navigation inside the enlarged preview modal (plus a live **Keep / Move** toggle in the Lightbox header) for comparing subtle differences between images.
+
+### Improved
+- **Smarter Visual Near-Duplicate Matching:** Upgraded visual fingerprinting (`dhash_cache_v2.json`) with alpha-safe neutral-gray compositing for transparent PNGs, `16×16` global RGB color and `12×12` center-crop RGB verification (separating mockups with identical outlines but different front designs), and non-chaining leader clustering to prevent giant transitive false-match clusters.
+
 ## [0.3.1] - 2027-01-01
 
 ### Changed

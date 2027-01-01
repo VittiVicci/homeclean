@@ -479,6 +479,61 @@ class HomecleanTests(unittest.TestCase):
             server.shutdown()
             server.server_close()
 
+    def test_visual_matcher_separates_mockups_and_transparent_icons(self) -> None:
+        from PIL import Image, ImageDraw
+        from homeclean.detector import find_visual_near_duplicates
+
+        mock_dir = self.pics / "MockupTest"
+        mock_dir.mkdir()
+
+        def make_sweater(center_color: tuple[int, int, int], shape: str) -> Image.Image:
+            im = Image.new("RGB", (600, 600), (245, 245, 245))
+            d = ImageDraw.Draw(im)
+            # Same dark gray sweater silhouette on every mockup
+            d.rectangle([120, 100, 480, 540], fill=(45, 48, 55))
+            d.rectangle([40, 120, 120, 420], fill=(45, 48, 55))
+            d.rectangle([480, 120, 560, 420], fill=(45, 48, 55))
+            # Different front graphic in the center
+            if shape == "box":
+                d.rectangle([210, 210, 390, 390], fill=center_color)
+            elif shape == "circle":
+                d.ellipse([200, 200, 400, 400], fill=center_color)
+            else:
+                d.polygon([(300, 190), (410, 400), (190, 400)], fill=center_color)
+            return im
+
+        s1 = mock_dir / "sweater_a.png"
+        s1_dup = mock_dir / "sweater_a_small.jpg"
+        s2 = mock_dir / "sweater_b.png"
+        s3 = mock_dir / "sweater_c.png"
+
+        im1 = make_sweater((230, 50, 50), "box")
+        im1.save(s1, format="PNG")
+        im1.resize((300, 300)).save(s1_dup, format="JPEG", quality=80)
+        make_sweater((40, 170, 240), "circle").save(s2, format="PNG")
+        make_sweater((240, 210, 40), "tri").save(s3, format="PNG")
+
+        # Distinct transparent RGBA PNG icons (should NOT collapse to matching black hashes)
+        ic1 = mock_dir / "icon_red.png"
+        ic2 = mock_dir / "icon_blue.png"
+        t1 = Image.new("RGBA", (128, 128), (0, 0, 0, 0))
+        ImageDraw.Draw(t1).rectangle([20, 20, 108, 108], fill=(220, 40, 40, 255))
+        t1.save(ic1, format="PNG")
+
+        t2 = Image.new("RGBA", (128, 128), (0, 0, 0, 0))
+        ImageDraw.Draw(t2).ellipse([20, 20, 108, 108], fill=(30, 140, 240, 255))
+        t2.save(ic2, format="PNG")
+
+        groups = find_visual_near_duplicates(
+            [s1, s1_dup, s2, s3, ic1, ic2],
+            max_distance=6,
+            cache_dir=self.cache_dir,
+        )
+        # Only sweater_a.png and sweater_a_small.jpg should match; sweaters B/C and both icons stay separate
+        self.assertEqual(len(groups), 1)
+        matched_names = [f["name"] for f in groups[0]["files"]]
+        self.assertEqual(matched_names, ["sweater_a.png", "sweater_a_small.jpg"])
+
 
 if __name__ == "__main__":
     unittest.main()

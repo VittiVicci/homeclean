@@ -361,13 +361,21 @@
   <div id="lightbox" class="lightbox hidden" role="dialog" aria-modal="true">
     <div class="lightbox-inner">
       <div class="lightbox-top">
-        <span id="lightbox-title" class="speed-name"></span>
-        <div style="display:flex;align-items:center;gap:10px;">
+        <div style="display:flex;align-items:center;gap:10px;min-width:0;flex-wrap:wrap;">
+          <span id="lightbox-counter" class="pill hidden">1 / 1</span>
+          <span id="lightbox-title" class="speed-name"></span>
+          <button id="lightbox-dup-toggle" type="button" class="pill dup-toggle-btn hidden" title="Toggle Keep vs Move for this file"></button>
+        </div>
+        <div style="display:flex;align-items:center;gap:10px;flex-shrink:0;">
           <span id="lightbox-meta" class="muted" style="font-size:12px;"></span>
           <button id="btn-close-lightbox" class="btn btn-ghost btn-sm">Close (Esc / Space)</button>
         </div>
       </div>
-      <div id="lightbox-media" class="lightbox-media"></div>
+      <div class="lightbox-stage">
+        <button id="btn-lightbox-prev" type="button" class="lightbox-nav lightbox-prev hidden" title="Previous (←)" aria-label="Previous image">‹</button>
+        <div id="lightbox-media" class="lightbox-media"></div>
+        <button id="btn-lightbox-next" type="button" class="lightbox-nav lightbox-next hidden" title="Next (→)" aria-label="Next image">›</button>
+      </div>
     </div>
   </div>
 

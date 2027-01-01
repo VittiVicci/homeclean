@@ -36,6 +36,8 @@ const state = {
   quickSliceDisabledBuckets: new Set(),
   auditCustomPath: null,
   auditLastResults: [],
+  lightboxItems: [],
+  lightboxIndex: 0,
 };
 
 const $ = (sel) => document.querySelector(sel);
@@ -782,7 +784,7 @@ function renderVisualGrid(items) {
 
     card.addEventListener("dblclick", () => {
       hideHoverPreview();
-      if (item) openLightbox(item);
+      if (item) openLightbox(item, items, idx);
     });
 
     card.addEventListener("mouseenter", () => {
@@ -844,8 +846,43 @@ function hideHoverPreview() {
   $("#hover-preview")?.classList.add("hidden");
 }
 
-function openLightbox(item) {
-  const lb = $("#lightbox");
+function openLightbox(item, list = null, index = 0) {
+  state.lightboxItems = Array.isArray(list) && list.length ? list : [item];
+  state.lightboxIndex = Math.max(0, Math.min(index, state.lightboxItems.length - 1));
+  renderLightboxCurrent();
+  $("#lightbox").classList.remove("hidden");
+}
+
+function renderLightboxCurrent() {
+  const item = state.lightboxItems[state.lightboxIndex];
+  if (!item) return;
+
+  const total = state.lightboxItems.length;
+  const counterEl = $("#lightbox-counter");
+  const prevBtn = $("#btn-lightbox-prev");
+  const nextBtn = $("#btn-lightbox-next");
+  if (total > 1) {
+    counterEl.textContent = `${state.lightboxIndex + 1} / ${total}`;
+    counterEl.classList.remove("hidden");
+    prevBtn.classList.remove("hidden");
+    nextBtn.classList.remove("hidden");
+  } else {
+    counterEl.classList.add("hidden");
+    prevBtn.classList.add("hidden");
+    nextBtn.classList.add("hidden");
+  }
+
+  // If this lightbox item is tied to a duplicate card, show live Keep/Move toggle right in the Lightbox
+  const dupToggle = $("#lightbox-dup-toggle");
+  if (item.dupCard) {
+    const markedMove = item.dupCard.dataset.move === "1";
+    dupToggle.className = markedMove ? "pill pill-amber dup-toggle-btn" : "pill pill-green dup-toggle-btn";
+    dupToggle.textContent = markedMove ? "Move → _Duplicates" : "Keep";
+    dupToggle.classList.remove("hidden");
+  } else {
+    dupToggle.classList.add("hidden");
+  }
+
   const dims = item.dimensions ? `${item.dimensions[0]}×${item.dimensions[1]} · ` : "";
   $("#lightbox-title").textContent = item.name;
   $("#lightbox-meta").textContent = `${dims}${fmtBytes(item.size)} · ${fmtDate(item.mtime)}`;
@@ -859,7 +896,13 @@ function openLightbox(item) {
   } else {
     wrap.innerHTML = `<div class="empty-state mono">${esc(item.name)} (${fmtBytes(item.size)})</div>`;
   }
-  lb.classList.remove("hidden");
+}
+
+function stepLightbox(delta) {
+  const total = state.lightboxItems.length;
+  if (total <= 1) return;
+  state.lightboxIndex = (state.lightboxIndex + delta + total) % total;
+  renderLightboxCurrent();
 }
 
 function closeLightbox() {
@@ -867,6 +910,8 @@ function closeLightbox() {
   if (lb.classList.contains("hidden")) return;
   lb.classList.add("hidden");
   $("#lightbox-media").innerHTML = "";
+  state.lightboxItems = [];
+  state.lightboxIndex = 0;
 }
 
 function renderSpeedSort(items) {
@@ -1243,13 +1288,20 @@ function renderDuplicateGroupCard(group, rootPath, groupKey, isNear) {
     <div class="dup-group" data-group-key="${esc(groupKey)}" data-kind="${isNear ? "near" : "exact"}" data-root="${esc(rootPath)}">
       <div class="dup-group-head">
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-          <strong class="dup-group-count">${group.files.length} files</strong>
+          <button type="button" class="dup-collapse-btn" title="Collapse or expand this group" aria-expanded="true">
+            <span class="dup-chevron">▾</span>
+            <strong class="dup-group-count">${group.files.length} files</strong>
+          </button>
           ${badgeHtml}
           <span class="muted">(${fmtBytes(group.wasted_bytes)} extra)</span>
         </div>
-        <button type="button" class="btn btn-secondary btn-sm btn-quarantine-group" ${initialMoveCount === 0 ? "disabled" : ""}>
-          Move ${initialMoveCount} marked → _Duplicates
-        </button>
+        <div class="dup-group-actions">
+          <button type="button" class="btn btn-ghost btn-sm btn-group-keep-all" title="Mark all files in this group as Keep">Keep All</button>
+          <button type="button" class="btn btn-ghost btn-sm btn-group-mark-all" title="Mark all files in this group to move to _Duplicates">Mark All</button>
+          <button type="button" class="btn btn-secondary btn-sm btn-quarantine-group" ${initialMoveCount === 0 ? "disabled" : ""}>
+            Move ${initialMoveCount} marked → _Duplicates
+          </button>
+        </div>
       </div>
       <div class="dup-files">
         ${group.files
@@ -1354,9 +1406,12 @@ function renderAuditSection(audit, aIdx) {
       <div class="audit-subsection" data-subkind="exact" style="margin-top:16px;">
         <div class="audit-subhead">
           <div class="dest-group-title">Exact Duplicates (100% Byte-Identical)</div>
-          <button type="button" class="btn btn-primary btn-sm btn-quarantine-kind" data-kind="exact" data-root="${esc(dupRoot)}" ${exactMarkedCount === 0 ? "disabled" : ""}>
-            Move All Exact (${exactMarkedCount}) → ${esc(dupLabel)}
-          </button>
+          <div class="dup-group-actions">
+            ${exactGroups.length > 1 ? `<button type="button" class="btn btn-ghost btn-sm btn-toggle-collapse-all" data-kind="exact" data-collapsed="0">Collapse All</button>` : ""}
+            <button type="button" class="btn btn-primary btn-sm btn-quarantine-kind" data-kind="exact" data-root="${esc(dupRoot)}" ${exactMarkedCount === 0 ? "disabled" : ""}>
+              Move All Exact (${exactMarkedCount}) → ${esc(dupLabel)}
+            </button>
+          </div>
         </div>
         ${dupsHtml}
       </div>
@@ -1367,9 +1422,12 @@ function renderAuditSection(audit, aIdx) {
             <div class="dest-group-title">Visual Near-Duplicates (Resized / Re-Encoded Images)</div>
             <p class="muted" style="font-size:12px;margin:3px 0 0;">Review case-by-case: click any <strong>Keep</strong> / <strong>Move</strong> badge to flip which copy stays, or click a thumbnail to zoom in.</p>
           </div>
-          <button type="button" class="btn btn-secondary btn-sm btn-quarantine-kind" data-kind="near" data-root="${esc(dupRoot)}" ${nearMarkedCount === 0 ? "disabled" : ""}>
-            Move Marked Near (${nearMarkedCount}) → ${esc(dupLabel)}
-          </button>
+          <div class="dup-group-actions">
+            ${nearGroups.length > 1 ? `<button type="button" class="btn btn-ghost btn-sm btn-toggle-collapse-all" data-kind="near" data-collapsed="0">Collapse All</button>` : ""}
+            <button type="button" class="btn btn-secondary btn-sm btn-quarantine-kind" data-kind="near" data-root="${esc(dupRoot)}" ${nearMarkedCount === 0 ? "disabled" : ""}>
+              Move Marked Near (${nearMarkedCount}) → ${esc(dupLabel)}
+            </button>
+          </div>
         </div>
         ${nearHtml}
       </div>
@@ -1453,6 +1511,25 @@ function pruneMovedAuditFiles(section, movedPaths) {
   updateAuditSectionCounters(section);
 }
 
+function setDupCardMoveState(card, move) {
+  card.dataset.move = move ? "1" : "0";
+  card.classList.toggle("marked-move", move);
+  const btn = card.querySelector(".dup-toggle-btn");
+  if (btn) {
+    btn.className = move ? "pill pill-amber dup-toggle-btn" : "pill pill-green dup-toggle-btn";
+    btn.textContent = move ? "Move → _Duplicates" : "Keep";
+  }
+}
+
+function updateDupGroupButton(group) {
+  const grpMarked = group.querySelectorAll('.dup-file-card[data-move="1"]').length;
+  const grpBtn = group.querySelector(".btn-quarantine-group");
+  if (grpBtn) {
+    grpBtn.disabled = grpMarked === 0;
+    grpBtn.textContent = `Move ${grpMarked} marked → _Duplicates`;
+  }
+}
+
 function wireAuditActions() {
   // Clickable filter pills (All / Exact / Visual Near / No-Ext)
   $$(".audit-filter-pill").forEach((pill) => {
@@ -1465,18 +1542,72 @@ function wireAuditActions() {
     });
   });
 
-  // Click any thumbnail in Audit to open full-size Lightbox
+  // Click any thumbnail in Audit to open full-size Lightbox with left/right arrows across that group
   $$(".audit-thumb-zoom").forEach((img) => {
     img.addEventListener("click", () => {
-      const dimsRaw = img.dataset.dims ? img.dataset.dims.split("×").map(Number) : null;
-      openLightbox({
-        path: img.dataset.path,
-        name: img.dataset.name,
+      const group = img.closest(".dup-group");
+      const groupThumbs = group ? Array.from(group.querySelectorAll(".audit-thumb-zoom")) : [img];
+      const list = groupThumbs.map((el) => ({
+        path: el.dataset.path,
+        name: el.dataset.name,
         kind: "image",
-        size: Number(img.dataset.size || 0),
-        mtime: Number(img.dataset.mtime || 0),
-        dimensions: dimsRaw,
+        size: Number(el.dataset.size || 0),
+        mtime: Number(el.dataset.mtime || 0),
+        dimensions: el.dataset.dims ? el.dataset.dims.split("×").map(Number) : null,
+        dupCard: el.closest(".dup-file-card"),
+      }));
+      const idx = Math.max(0, groupThumbs.indexOf(img));
+      openLightbox(list[idx], list, idx);
+    });
+  });
+
+  // Collapse / expand individual duplicate groups
+  $$(".dup-collapse-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const group = btn.closest(".dup-group");
+      const collapsed = group.classList.toggle("collapsed");
+      const chev = btn.querySelector(".dup-chevron");
+      if (chev) chev.textContent = collapsed ? "▸" : "▾";
+      btn.setAttribute("aria-expanded", collapsed ? "false" : "true");
+    });
+  });
+
+  // Collapse All / Expand All per subsection
+  $$(".btn-toggle-collapse-all").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const section = btn.closest(".audit-section-card");
+      const kind = btn.dataset.kind;
+      const shouldCollapse = btn.dataset.collapsed !== "1";
+      btn.dataset.collapsed = shouldCollapse ? "1" : "0";
+      btn.textContent = shouldCollapse ? "Expand All" : "Collapse All";
+      section.querySelectorAll(`.dup-group[data-kind="${kind}"]`).forEach((grp) => {
+        grp.classList.toggle("collapsed", shouldCollapse);
+        const toggle = grp.querySelector(".dup-collapse-btn");
+        const chev = grp.querySelector(".dup-chevron");
+        if (chev) chev.textContent = shouldCollapse ? "▸" : "▾";
+        if (toggle) toggle.setAttribute("aria-expanded", shouldCollapse ? "false" : "true");
       });
+    });
+  });
+
+  // Per-group "Keep All" and "Mark All" convenience buttons
+  $$(".btn-group-keep-all").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const group = btn.closest(".dup-group");
+      const section = btn.closest(".audit-section-card");
+      group.querySelectorAll(".dup-file-card").forEach((c) => setDupCardMoveState(c, false));
+      updateDupGroupButton(group);
+      updateAuditSectionCounters(section);
+    });
+  });
+
+  $$(".btn-group-mark-all").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const group = btn.closest(".dup-group");
+      const section = btn.closest(".audit-section-card");
+      group.querySelectorAll(".dup-file-card").forEach((c) => setDupCardMoveState(c, true));
+      updateDupGroupButton(group);
+      updateAuditSectionCounters(section);
     });
   });
 
@@ -1487,18 +1618,8 @@ function wireAuditActions() {
       const group = btn.closest(".dup-group");
       const section = btn.closest(".audit-section-card");
       const nowMove = card.dataset.move !== "1";
-      card.dataset.move = nowMove ? "1" : "0";
-      card.classList.toggle("marked-move", nowMove);
-      btn.className = nowMove ? "pill pill-amber dup-toggle-btn" : "pill pill-green dup-toggle-btn";
-      btn.textContent = nowMove ? "Move → _Duplicates" : "Keep";
-
-      const grpMarked = group.querySelectorAll('.dup-file-card[data-move="1"]').length;
-      const grpBtn = group.querySelector(".btn-quarantine-group");
-      if (grpBtn) {
-        grpBtn.disabled = grpMarked === 0;
-        grpBtn.textContent = `Move ${grpMarked} marked → _Duplicates`;
-      }
-
+      setDupCardMoveState(card, nowMove);
+      updateDupGroupButton(group);
       updateAuditSectionCounters(section);
     });
   });
@@ -1818,6 +1939,19 @@ function initEvents() {
   $("#btn-apply-quickslice").addEventListener("click", applyQuickSlice);
 
   $("#btn-close-lightbox").addEventListener("click", closeLightbox);
+  $("#btn-lightbox-prev").addEventListener("click", () => stepLightbox(-1));
+  $("#btn-lightbox-next").addEventListener("click", () => stepLightbox(1));
+  $("#lightbox-dup-toggle").addEventListener("click", () => {
+    const item = state.lightboxItems[state.lightboxIndex];
+    if (!item?.dupCard) return;
+    const card = item.dupCard;
+    const group = card.closest(".dup-group");
+    const section = card.closest(".audit-section-card");
+    setDupCardMoveState(card, card.dataset.move !== "1");
+    if (group) updateDupGroupButton(group);
+    if (section) updateAuditSectionCounters(section);
+    renderLightboxCurrent();
+  });
   $("#lightbox").addEventListener("click", (e) => {
     if (e.target === $("#lightbox")) closeLightbox();
   });
@@ -1852,6 +1986,12 @@ function initEvents() {
       if (e.key === "Escape" || e.key === " ") {
         e.preventDefault();
         closeLightbox();
+      } else if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        stepLightbox(-1);
+      } else if (e.key === "ArrowRight") {
+        e.preventDefault();
+        stepLightbox(1);
       }
       return;
     }
@@ -1869,7 +2009,8 @@ function initEvents() {
       if (target) {
         e.preventDefault();
         hideHoverPreview();
-        openLightbox(target);
+        const idx = Math.max(0, state.visualItems.indexOf(target));
+        openLightbox(target, state.visualItems, idx);
       }
       return;
     }

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
@@ -322,7 +323,7 @@ def _rel_display(path: Path, base_root: Path | None) -> str:
 def _load_dhash_cache(cache_dir: Path | None = None) -> tuple[dict[str, list[Any]], Path]:
     c_dir = (cache_dir or DEFAULT_CACHE_DIR)
     c_dir.mkdir(parents=True, exist_ok=True)
-    cache_file = c_dir / "dhash_cache.json"
+    cache_file = c_dir / "dhash_cache_v2.json"
     if cache_file.is_file():
         try:
             data = json.loads(cache_file.read_text(encoding="utf-8"))
@@ -335,10 +336,8 @@ def _load_dhash_cache(cache_dir: Path | None = None) -> tuple[dict[str, list[Any
 
 def _save_dhash_cache(cache: dict[str, list[Any]], cache_file: Path) -> None:
     try:
-        # Keep cache bounded so it never grows unboundedly
-        if len(cache) > 50000:
-            trimmed = dict(list(cache.items())[-40000:])
-            cache = trimmed
+        if len(cache) > 40000:
+            cache = dict(list(cache.items())[-30000:])
         tmp = cache_file.with_suffix(".tmp")
         tmp.write_text(json.dumps(cache), encoding="utf-8")
         os.replace(tmp, cache_file)
@@ -346,8 +345,18 @@ def _save_dhash_cache(cache: dict[str, list[Any]], cache_file: Path) -> None:
         pass
 
 
-def compute_dhash(path: Path) -> tuple[int, int, int] | None:
-    """Compute a 64-bit perceptual difference hash (dHash) plus (width, height) using Pillow."""
+def _rgb_mad(a: bytes, b: bytes) -> float:
+    """Mean absolute per-channel difference (0..255) between two equal-length RGB byte buffers."""
+    if not a or len(a) != len(b):
+        return 255.0
+    total = 0
+    for x, y in zip(a, b):
+        total += x - y if x >= y else y - x
+    return total / len(a)
+
+
+def compute_visual_fingerprint(path: Path) -> tuple[int, int, int, bytes, bytes] | None:
+    """Compute alpha-safe 64-bit dHash, dimensions, 16x16 global RGB, and 12x12 center-crop RGB."""
     if not HAS_PILLOW:
         return None
     try:
@@ -364,9 +373,19 @@ def compute_dhash(path: Path) -> tuple[int, int, int] | None:
                 pass
 
             if img.format == "JPEG":
-                img.draft("L", (64, 64))
+                img.draft("RGB", (96, 96))
 
-            small = img.convert("L").resize((9, 8), Image.Resampling.BILINEAR)
+            # Resize early to a compact working copy (fast & low memory), then composite alpha onto neutral gray
+            work = img.copy()
+            work.thumbnail((96, 96), Image.Resampling.BILINEAR)
+            if work.mode in ("RGBA", "LA", "P") or "transparency" in work.info:
+                rgba = work.convert("RGBA")
+                bg = Image.new("RGB", rgba.size, (128, 128, 128))
+                bg.paste(rgba, mask=rgba.split()[3])
+                work = bg
+            elif work.mode != "RGB":
+                work = work.convert("RGB")
+
             if orientation in {2, 3, 4, 5, 6, 7, 8}:
                 ops = {
                     2: Image.Transpose.FLIP_LEFT_RIGHT,
@@ -379,18 +398,37 @@ def compute_dhash(path: Path) -> tuple[int, int, int] | None:
                 }
                 op = ops.get(orientation)
                 if op is not None:
-                    # Re-resize after orientation fix for exact 9x8 layout
-                    small = img.convert("L").resize((16, 16), Image.Resampling.BILINEAR).transpose(op).resize((9, 8), Image.Resampling.BILINEAR)
+                    work = work.transpose(op)
 
-            pixels = list(small.getdata())
+            # 1. Global 64-bit dHash (9x8 grayscale)
+            gray_small = work.convert("L").resize((9, 8), Image.Resampling.BILINEAR)
+            pixels = list(gray_small.getdata())
             bits = 0
             for row in range(8):
                 row_start = row * 9
                 for col in range(8):
                     bits = (bits << 1) | (1 if pixels[row_start + col] > pixels[row_start + col + 1] else 0)
-            return bits, int(w), int(h)
+
+            # 2. Global 16x16 RGB color thumbnail (768 bytes)
+            rgb16 = work.resize((16, 16), Image.Resampling.BILINEAR).tobytes()
+
+            # 3. Center 56% crop 12x12 RGB thumbnail (catches different front graphics on identical mockups)
+            ww, wh = work.size
+            x0, y0 = int(ww * 0.22), int(wh * 0.22)
+            x1, y1 = max(x0 + 1, int(ww * 0.78)), max(y0 + 1, int(wh * 0.78))
+            center12 = work.crop((x0, y0, x1, y1)).resize((12, 12), Image.Resampling.BILINEAR).tobytes()
+
+            return bits, int(w), int(h), rgb16, center12
     except Exception:
         return None
+
+
+def compute_dhash(path: Path) -> tuple[int, int, int] | None:
+    """Backwards-compatible wrapper returning (dhash, width, height)."""
+    fp = compute_visual_fingerprint(path)
+    if fp is None:
+        return None
+    return fp[0], fp[1], fp[2]
 
 
 def find_visual_near_duplicates(
@@ -402,11 +440,13 @@ def find_visual_near_duplicates(
     side_map: dict[Path, str] | None = None,
     cache_dir: Path | None = None,
 ) -> list[dict[str, Any]]:
-    """Find visually similar images via 64-bit dHash with 8-band candidate indexing."""
+    """Find visually similar images via 64-bit dHash + global & center RGB verification (no transitive chaining)."""
     if not HAS_PILLOW:
         return []
 
     max_distance = max(0, min(int(max_distance), 14))
+    max_global_mad = 3.5 + max_distance * 1.5   # Strict(3)=8.0, Balanced(6)=12.5, Loose(9)=17.0
+    max_center_mad = 5.0 + max_distance * 1.85  # Strict(3)=10.55, Balanced(6)=16.1, Loose(9)=21.65
     skip_set = exclude_paths or set()
 
     img_files = [
@@ -430,14 +470,22 @@ def find_visual_near_duplicates(
             continue
         cache_key = f"{f}:{st.st_mtime_ns}:{st.st_size}"
         cached = cache.get(cache_key)
-        if cached and len(cached) == 3:
+        if cached and len(cached) == 5:
             dhash, w, h = int(cached[0]), int(cached[1]), int(cached[2])
+            rgb16 = base64.b64decode(cached[3])
+            center12 = base64.b64decode(cached[4])
         else:
-            res = compute_dhash(f)
+            res = compute_visual_fingerprint(f)
             if res is None:
                 continue
-            dhash, w, h = res
-            cache[cache_key] = [dhash, w, h]
+            dhash, w, h, rgb16, center12 = res
+            cache[cache_key] = [
+                dhash,
+                w,
+                h,
+                base64.b64encode(rgb16).decode("ascii"),
+                base64.b64encode(center12).decode("ascii"),
+            ]
             dirty = True
 
         entries.append({
@@ -445,6 +493,8 @@ def find_visual_near_duplicates(
             "dhash": dhash,
             "w": w,
             "h": h,
+            "rgb16": rgb16,
+            "center12": center12,
             "pixels": w * h,
             "aspect": w / max(h, 1),
             "size": st.st_size,
@@ -460,8 +510,7 @@ def find_visual_near_duplicates(
     if n < 2:
         return []
 
-    # Candidate indexing: 8 bands of 8 bits guarantees every pair with Hamming distance <= 7
-    # shares at least one identical band. For looser thresholds (>7), fall back to direct scan when small.
+    # Stage 1: fast candidate indexing via 8x8-bit dHash bands (guarantees all pairs with dist <= 7)
     candidate_pairs: set[tuple[int, int]] = set()
     if max_distance <= 7:
         bands: list[dict[int, list[int]]] = [defaultdict(list) for _ in range(8)]
@@ -472,7 +521,7 @@ def find_visual_near_duplicates(
                 bands[b][chunk].append(idx)
         for b in range(8):
             for bucket in bands[b].values():
-                if len(bucket) < 2 or len(bucket) > 400:
+                if len(bucket) < 2 or len(bucket) > 500:
                     continue
                 for i in range(len(bucket)):
                     a = bucket[i]
@@ -486,58 +535,71 @@ def find_visual_near_duplicates(
             for j in range(i + 1, limit_n):
                 candidate_pairs.add((i, j))
 
-    # Union-Find clustering
-    parent = list(range(n))
-    pair_dists: dict[tuple[int, int], int] = {}
-
-    def find(x: int) -> int:
-        while parent[x] != x:
-            parent[x] = parent[parent[x]]
-            x = parent[x]
-        return x
-
-    def union(a: int, b: int) -> None:
-        ra, rb = find(a), find(b)
-        if ra != rb:
-            parent[rb] = ra
-
+    # Stage 2: verify candidates with aspect ratio, dHash, global RGB color MAD, and center-crop RGB MAD
+    adj: dict[int, list[tuple[int, int, float]]] = defaultdict(list)
     for i, j in candidate_pairs:
         ea, eb = entries[i], entries[j]
         if side_map is not None and ea["side"] == eb["side"]:
             continue
-        # Guard against matching very different aspect ratios (e.g. wide banner vs tall portrait)
         aspect_ratio = max(ea["aspect"], eb["aspect"]) / max(min(ea["aspect"], eb["aspect"]), 0.01)
         if aspect_ratio > 1.35:
             continue
         dist = (ea["dhash"] ^ eb["dhash"]).bit_count()
-        if dist <= max_distance:
-            union(i, j)
-            pair_dists[(i, j)] = dist
-
-    clusters: dict[int, list[int]] = defaultdict(list)
-    for idx in range(n):
-        clusters[find(idx)].append(idx)
-
-    groups: list[dict[str, Any]] = []
-    for members in clusters.values():
-        if len(members) < 2:
+        if dist > max_distance:
             continue
+        g_mad = _rgb_mad(ea["rgb16"], eb["rgb16"])
+        if g_mad > max_global_mad:
+            continue
+        c_mad = _rgb_mad(ea["center12"], eb["center12"])
+        if c_mad > max_center_mad:
+            continue
+
+        # Combined visual similarity score (0..100)
+        dhash_sim = 1.0 - (dist / 64.0)
+        color_sim = max(0.0, 1.0 - (max(g_mad, c_mad) / 255.0))
+        sim_score = min(dhash_sim, color_sim)
+        adj[i].append((j, dist, sim_score))
+        adj[j].append((i, dist, sim_score))
+
+    # Stage 3: non-chaining leader clustering (prevents A~B~C~D... mega-clusters)
+    if side_map is not None:
+        order = sorted(
+            adj.keys(),
+            key=lambda m: (0 if entries[m]["side"] == "compare" else 1, -entries[m]["pixels"], -entries[m]["size"]),
+        )
+    else:
+        order = sorted(
+            adj.keys(),
+            key=lambda m: (-entries[m]["pixels"], -entries[m]["size"], len(entries[m]["path"].name)),
+        )
+
+    assigned: set[int] = set()
+    groups: list[dict[str, Any]] = []
+
+    for leader in order:
+        if leader in assigned:
+            continue
+        direct_neighbors = [
+            (nbr, dist, sim)
+            for (nbr, dist, sim) in adj[leader]
+            if nbr not in assigned
+        ]
+        if not direct_neighbors:
+            continue
+
+        members = [leader] + [nbr for (nbr, _, _) in direct_neighbors]
         if side_map is not None:
             sides = {entries[m]["side"] for m in members}
             if len(sides) < 2:
                 continue
 
-        # Estimate best similarity in cluster
-        min_dist = max_distance
-        for i_pos in range(len(members)):
-            for j_pos in range(i_pos + 1, len(members)):
-                a, b = members[i_pos], members[j_pos]
-                d = (entries[a]["dhash"] ^ entries[b]["dhash"]).bit_count()
-                if d < min_dist:
-                    min_dist = d
-        similarity_pct = round((1.0 - (min_dist / 64.0)) * 100)
+        for m in members:
+            assigned.add(m)
 
-        # Sort highest resolution first, then largest file size (or compare-side first in cross-folder mode)
+        best_sim = max(sim for (_, _, sim) in direct_neighbors)
+        min_dist = min(dist for (_, dist, _) in direct_neighbors)
+        similarity_pct = min(99, max(1, round(best_sim * 100))) if min_dist > 0 or best_sim < 0.995 else 100
+
         if side_map is not None:
             members.sort(key=lambda m: (0 if entries[m]["side"] == "compare" else 1, -entries[m]["pixels"], -entries[m]["size"]))
         else:
