@@ -1290,30 +1290,37 @@ function renderAuditSection(audit, aIdx) {
   const exactGroups = audit.duplicate_groups || [];
   const nearGroups = audit.near_duplicate_groups || [];
   const oddballs = audit.oddballs || [];
+  const dupRoot = audit.duplicates_root || audit.root;
+  const dupLabel = audit.duplicates_label || "_Duplicates";
 
-  const allMarkedExact = exactGroups.flatMap((g) => g.files.filter((f) => !f.keep_suggested).map((f) => f.path));
-  const allMarkedNear = nearGroups.flatMap((g) => g.files.filter((f) => !f.keep_suggested).map((f) => f.path));
-  const totalMarked = allMarkedExact.length + allMarkedNear.length;
+  const exactMarkedCount = exactGroups.reduce(
+    (sum, g) => sum + g.files.filter((f) => !f.keep_suggested).length,
+    0
+  );
+  const nearMarkedCount = nearGroups.reduce(
+    (sum, g) => sum + g.files.filter((f) => !f.keep_suggested).length,
+    0
+  );
 
   const scopeNote = audit.compare_root
     ? `${audit.loose_count} file(s) vs ${audit.compare_count} in ${audit.compare_root}`
     : `${audit.loose_count} file(s) scanned${audit.recursive ? " (recursive)" : " (loose only)"}`;
 
   const dupsHtml = exactGroups.length
-    ? exactGroups.map((g, gIdx) => renderDuplicateGroupCard(g, audit.root, `ex-${aIdx}-${gIdx}`, false)).join("")
+    ? exactGroups.map((g, gIdx) => renderDuplicateGroupCard(g, dupRoot, `ex-${aIdx}-${gIdx}`, false)).join("")
     : `<p class="muted" style="margin:6px 0 0;">No exact duplicates found.</p>`;
 
   const nearHtml = !audit.near_enabled
     ? `<p class="muted" style="margin:6px 0 0;">Visual near-duplicate scan was turned off.</p>`
     : nearGroups.length
-    ? nearGroups.map((g, gIdx) => renderDuplicateGroupCard(g, audit.root, `nr-${aIdx}-${gIdx}`, true)).join("")
+    ? nearGroups.map((g, gIdx) => renderDuplicateGroupCard(g, dupRoot, `nr-${aIdx}-${gIdx}`, true)).join("")
     : `<p class="muted" style="margin:6px 0 0;">No visual near-duplicates found at current sensitivity.</p>`;
 
   const oddHtml = oddballs.length
     ? oddballs
         .map((o) => {
           const btn = o.suggested_ext
-            ? `<button class="btn btn-secondary btn-sm btn-add-ext" data-path="${esc(o.path)}" data-ext="${esc(o.suggested_ext)}">Rename → ${esc(o.name + o.suggested_ext)}</button>`
+            ? `<button type="button" class="btn btn-secondary btn-sm btn-add-ext" data-path="${esc(o.path)}" data-ext="${esc(o.suggested_ext)}">Rename → ${esc(o.name + o.suggested_ext)}</button>`
             : `<span class="muted" style="font-size:12px;">No automatic extension</span>`;
           return `
             <div class="oddball-row">
@@ -1329,43 +1336,93 @@ function renderAuditSection(audit, aIdx) {
         .join("")
     : `<p class="muted" style="margin:6px 0 0;">No extensionless files found.</p>`;
 
-  const bulkBtn =
-    totalMarked > 0
-      ? `<button class="btn btn-primary btn-sm btn-quarantine-all" data-section="${aIdx}" data-root="${esc(audit.root)}">Move All Marked (${totalMarked}) → _Duplicates</button>`
-      : "";
-
   return `
-    <div class="card audit-section-card" data-section="${aIdx}">
+    <div class="card audit-section-card" data-section="${aIdx}" data-filter="all" data-dup-root="${esc(dupRoot)}" data-dup-label="${esc(dupLabel)}">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
         <div>
           <h2 style="margin:0;">${esc(audit.profile_name)}</h2>
-          <div class="muted" style="font-size:12px;">${esc(audit.root)} · ${esc(scopeNote)}</div>
+          <div class="muted" style="font-size:12px;">${esc(audit.root)} · ${esc(scopeNote)} · Target: <code>${esc(dupLabel)}</code></div>
         </div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-          <span class="pill audit-badge-exact ${exactGroups.length ? "pill-amber" : "pill-green"}">${exactGroups.length} exact</span>
-          <span class="pill audit-badge-near ${nearGroups.length ? "pill-accent" : ""}">${nearGroups.length} visual near</span>
-          <span class="pill audit-badge-odd">${oddballs.length} no-ext</span>
-          ${bulkBtn}
+        <div class="audit-filter-bar">
+          <button type="button" class="pill audit-filter-pill active-filter" data-filter="all" title="Show all categories">All</button>
+          <button type="button" class="pill audit-filter-pill audit-badge-exact ${exactGroups.length ? "pill-amber" : "pill-green"}" data-filter="exact" title="Click to show only 100% exact duplicates">${exactGroups.length} exact</button>
+          <button type="button" class="pill audit-filter-pill audit-badge-near ${nearGroups.length ? "pill-accent" : ""}" data-filter="near" title="Click to show only visual near-duplicates">${nearGroups.length} visual near</button>
+          <button type="button" class="pill audit-filter-pill audit-badge-odd" data-filter="odd" title="Click to show only extensionless files">${oddballs.length} no-ext</button>
         </div>
       </div>
 
-      <div style="margin-top:14px;">
-        <div class="dest-group-title">Exact Duplicates (Byte-Identical)</div>
+      <div class="audit-subsection" data-subkind="exact" style="margin-top:16px;">
+        <div class="audit-subhead">
+          <div class="dest-group-title">Exact Duplicates (100% Byte-Identical)</div>
+          <button type="button" class="btn btn-primary btn-sm btn-quarantine-kind" data-kind="exact" data-root="${esc(dupRoot)}" ${exactMarkedCount === 0 ? "disabled" : ""}>
+            Move All Exact (${exactMarkedCount}) → ${esc(dupLabel)}
+          </button>
+        </div>
         ${dupsHtml}
       </div>
 
-      <div style="margin-top:18px;">
-        <div class="dest-group-title">Visual Near-Duplicates (Resized / Re-Encoded Images)</div>
-        <p class="muted" style="font-size:12px;margin:3px 0 6px;">Click any <strong>Keep</strong> / <strong>Move</strong> badge to flip which copy stays, or click a thumbnail to zoom in.</p>
+      <div class="audit-subsection" data-subkind="near" style="margin-top:18px;">
+        <div class="audit-subhead">
+          <div>
+            <div class="dest-group-title">Visual Near-Duplicates (Resized / Re-Encoded Images)</div>
+            <p class="muted" style="font-size:12px;margin:3px 0 0;">Review case-by-case: click any <strong>Keep</strong> / <strong>Move</strong> badge to flip which copy stays, or click a thumbnail to zoom in.</p>
+          </div>
+          <button type="button" class="btn btn-secondary btn-sm btn-quarantine-kind" data-kind="near" data-root="${esc(dupRoot)}" ${nearMarkedCount === 0 ? "disabled" : ""}>
+            Move Marked Near (${nearMarkedCount}) → ${esc(dupLabel)}
+          </button>
+        </div>
         ${nearHtml}
       </div>
 
-      <div style="margin-top:18px;">
+      <div class="audit-subsection" data-subkind="odd" style="margin-top:18px;">
         <div class="dest-group-title">Extensionless / Mystery Files</div>
         ${oddHtml}
       </div>
     </div>
   `;
+}
+
+function updateAuditSectionCounters(section) {
+  const dupLabel = section.dataset.dupLabel || "_Duplicates";
+  const exactLeft = section.querySelectorAll('.dup-group[data-kind="exact"]').length;
+  const nearLeft = section.querySelectorAll('.dup-group[data-kind="near"]').length;
+  const exactBadge = section.querySelector(".audit-badge-exact");
+  const nearBadge = section.querySelector(".audit-badge-near");
+  if (exactBadge) {
+    exactBadge.textContent = `${exactLeft} exact`;
+    exactBadge.classList.toggle("pill-amber", exactLeft > 0);
+    exactBadge.classList.toggle("pill-green", exactLeft === 0);
+  }
+  if (nearBadge) {
+    nearBadge.textContent = `${nearLeft} visual near`;
+    nearBadge.classList.toggle("pill-accent", nearLeft > 0);
+  }
+
+  const exactMarked = section.querySelectorAll('.dup-group[data-kind="exact"] .dup-file-card[data-move="1"]').length;
+  const nearMarked = section.querySelectorAll('.dup-group[data-kind="near"] .dup-file-card[data-move="1"]').length;
+  const exactBtn = section.querySelector('.btn-quarantine-kind[data-kind="exact"]');
+  const nearBtn = section.querySelector('.btn-quarantine-kind[data-kind="near"]');
+  if (exactBtn) {
+    exactBtn.disabled = exactMarked === 0;
+    exactBtn.textContent = `Move All Exact (${exactMarked}) → ${dupLabel}`;
+  }
+  if (nearBtn) {
+    nearBtn.disabled = nearMarked === 0;
+    nearBtn.textContent = `Move Marked Near (${nearMarked}) → ${dupLabel}`;
+  }
+}
+
+function applyAuditFilter(section, filterKind) {
+  section.dataset.filter = filterKind;
+  section.querySelectorAll(".audit-filter-pill").forEach((pill) => {
+    const isActive = pill.dataset.filter === filterKind;
+    pill.classList.toggle("active-filter", isActive);
+    pill.classList.toggle("dimmed", filterKind !== "all" && !isActive);
+  });
+  section.querySelectorAll(".audit-subsection").forEach((sub) => {
+    const show = filterKind === "all" || sub.dataset.subkind === filterKind;
+    sub.classList.toggle("hidden", !show);
+  });
 }
 
 function pruneMovedAuditFiles(section, movedPaths) {
@@ -1393,29 +1450,21 @@ function pruneMovedAuditFiles(section, movedPaths) {
     }
   });
 
-  // Refresh section header pills & bulk button in place without re-scanning
-  const exactLeft = section.querySelectorAll('.dup-group[data-kind="exact"]').length;
-  const nearLeft = section.querySelectorAll('.dup-group[data-kind="near"]').length;
-  const exactBadge = section.querySelector(".audit-badge-exact");
-  const nearBadge = section.querySelector(".audit-badge-near");
-  if (exactBadge) {
-    exactBadge.textContent = `${exactLeft} exact`;
-    exactBadge.className = `pill audit-badge-exact ${exactLeft ? "pill-amber" : "pill-green"}`;
-  }
-  if (nearBadge) {
-    nearBadge.textContent = `${nearLeft} visual near`;
-    nearBadge.className = `pill audit-badge-near ${nearLeft ? "pill-accent" : ""}`;
-  }
-
-  const secMarked = section.querySelectorAll('.dup-file-card[data-move="1"]').length;
-  const allBtn = section.querySelector(".btn-quarantine-all");
-  if (allBtn) {
-    allBtn.disabled = secMarked === 0;
-    allBtn.textContent = `Move All Marked (${secMarked}) → _Duplicates`;
-  }
+  updateAuditSectionCounters(section);
 }
 
 function wireAuditActions() {
+  // Clickable filter pills (All / Exact / Visual Near / No-Ext)
+  $$(".audit-filter-pill").forEach((pill) => {
+    pill.addEventListener("click", () => {
+      const section = pill.closest(".audit-section-card");
+      const clicked = pill.dataset.filter;
+      const current = section.dataset.filter || "all";
+      const next = clicked === current && clicked !== "all" ? "all" : clicked;
+      applyAuditFilter(section, next);
+    });
+  });
+
   // Click any thumbnail in Audit to open full-size Lightbox
   $$(".audit-thumb-zoom").forEach((img) => {
     img.addEventListener("click", () => {
@@ -1450,12 +1499,7 @@ function wireAuditActions() {
         grpBtn.textContent = `Move ${grpMarked} marked → _Duplicates`;
       }
 
-      const secMarked = section.querySelectorAll('.dup-file-card[data-move="1"]').length;
-      const allBtn = section.querySelector(".btn-quarantine-all");
-      if (allBtn) {
-        allBtn.disabled = secMarked === 0;
-        allBtn.textContent = `Move All Marked (${secMarked}) → _Duplicates`;
-      }
+      updateAuditSectionCounters(section);
     });
   });
 
@@ -1465,6 +1509,7 @@ function wireAuditActions() {
       const group = btn.closest(".dup-group");
       const section = btn.closest(".audit-section-card");
       const root = group.dataset.root;
+      const dupLabel = section.dataset.dupLabel || "_Duplicates";
       const files = Array.from(group.querySelectorAll('.dup-file-card[data-move="1"]')).map((c) => c.dataset.path);
       if (!files.length) return;
       btn.disabled = true;
@@ -1473,7 +1518,7 @@ function wireAuditActions() {
           method: "POST",
           body: JSON.stringify({ root, files }),
         });
-        toast(`Moved ${receipt.move_count} duplicate(s) to _Duplicates.`, {
+        toast(`Moved ${receipt.move_count} duplicate(s) → ${dupLabel}.`, {
           type: "success",
           undoRunId: receipt.run_id,
         });
@@ -1486,13 +1531,15 @@ function wireAuditActions() {
     });
   });
 
-  // Bulk "Move All Marked" button for the whole audit section
-  $$(".btn-quarantine-all").forEach((btn) => {
+  // Separate bulk move buttons for Exact Duplicates vs Visual Near-Duplicates
+  $$(".btn-quarantine-kind").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const section = btn.closest(".audit-section-card");
+      const kind = btn.dataset.kind;
       const root = btn.dataset.root;
+      const dupLabel = section.dataset.dupLabel || "_Duplicates";
       const files = Array.from(new Set(
-        Array.from(section.querySelectorAll('.dup-file-card[data-move="1"]')).map((c) => c.dataset.path)
+        Array.from(section.querySelectorAll(`.dup-group[data-kind="${kind}"] .dup-file-card[data-move="1"]`)).map((c) => c.dataset.path)
       ));
       if (!files.length) return;
       btn.disabled = true;
@@ -1501,7 +1548,7 @@ function wireAuditActions() {
           method: "POST",
           body: JSON.stringify({ root, files }),
         });
-        toast(`Moved ${receipt.move_count} marked duplicate(s) to _Duplicates.`, {
+        toast(`Moved ${receipt.move_count} ${kind === "exact" ? "exact" : "visual near"} duplicate(s) → ${dupLabel}.`, {
           type: "success",
           undoRunId: receipt.run_id,
         });

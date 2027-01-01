@@ -445,8 +445,15 @@ class HomecleanHandler(BaseHTTPRequestHandler):
             self._send_json({"error": "Directory not found or outside allowed roots."}, status=403)
             return
 
+        crumbs, _, _ = self._build_breadcrumbs(target, cfg)
+        owning_root = Path(crumbs[0]["path"]) if crumbs else target
         try:
-            plan = build_quick_slice_plan(target, preset, cfg.get("settings", {}))
+            plan = build_quick_slice_plan(
+                target,
+                preset,
+                cfg.get("settings", {}),
+                duplicates_root=owning_root,
+            )
         except ValueError as exc:
             self._send_json({"error": str(exc)}, status=400)
             return
@@ -692,6 +699,8 @@ class HomecleanHandler(BaseHTTPRequestHandler):
                 self._send_json({"error": "Folder not found or outside allowed roots."}, status=403)
                 return
             crumbs, _, root_name = self._build_breadcrumbs(target, cfg)
+            owning_root = Path(crumbs[0]["path"]) if crumbs else target
+            dup_folder = settings.get("duplicates_folder", "_Duplicates")
             label = " / ".join(c["name"] for c in crumbs)
             audit = build_folder_audit(
                 target,
@@ -704,6 +713,8 @@ class HomecleanHandler(BaseHTTPRequestHandler):
                 compare_recursive=compare_recursive,
                 cache_dir=self.server.cache_dir,
             )
+            audit["duplicates_root"] = str(owning_root)
+            audit["duplicates_label"] = f"{root_name}/{dup_folder}"
             self._send_json({"audits": [audit]})
             return
 
@@ -712,6 +723,7 @@ class HomecleanHandler(BaseHTTPRequestHandler):
             if not matches:
                 self._send_json({"error": "Profile not found."}, status=404)
                 return
+            dup_folder = settings.get("duplicates_folder", "_Duplicates")
             audit = build_profile_audit(
                 matches[0],
                 settings,
@@ -722,11 +734,15 @@ class HomecleanHandler(BaseHTTPRequestHandler):
                 compare_recursive=compare_recursive,
                 cache_dir=self.server.cache_dir,
             )
+            audit["duplicates_root"] = audit["root"]
+            audit["duplicates_label"] = f"{matches[0]['name']}/{dup_folder}"
             self._send_json({"audits": [audit]})
             return
 
-        audits = [
-            build_profile_audit(
+        dup_folder = settings.get("duplicates_folder", "_Duplicates")
+        audits = []
+        for p in cfg.get("profiles", []):
+            a = build_profile_audit(
                 p,
                 settings,
                 recursive=recursive,
@@ -734,8 +750,9 @@ class HomecleanHandler(BaseHTTPRequestHandler):
                 max_distance=threshold,
                 cache_dir=self.server.cache_dir,
             )
-            for p in cfg.get("profiles", [])
-        ]
+            a["duplicates_root"] = a["root"]
+            a["duplicates_label"] = f"{p['name']}/{dup_folder}"
+            audits.append(a)
         self._send_json({"audits": audits})
 
     def _handle_quarantine_duplicates(self, body: dict[str, Any]) -> None:
@@ -754,14 +771,17 @@ class HomecleanHandler(BaseHTTPRequestHandler):
             self._send_json({"error": "Root outside allowed directories."}, status=403)
             return
 
-        dest_dir = root / dup_folder
+        # Always consolidate duplicates into the owning top-level directory (e.g. Pictures/_Duplicates)
+        crumbs, _, root_name = self._build_breadcrumbs(root, cfg)
+        owning_root = Path(crumbs[0]["path"]) if crumbs else root
+        dest_dir = owning_root / dup_folder
         moves = [
             {"source": str(Path(p).expanduser()), "destination": str(dest_dir / Path(p).name)}
             for p in file_paths
         ]
         receipt = execute_moves(
             moves,
-            label=f"Move {len(moves)} duplicate copy(ies) → {dup_folder}",
+            label=f"Move {len(moves)} duplicate copy(ies) → {root_name}/{dup_folder}",
             kind="duplicates",
             allowed_roots=allowed,
             data_dir=self.server.data_dir,

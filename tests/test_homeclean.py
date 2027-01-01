@@ -452,6 +452,26 @@ class HomecleanTests(unittest.TestCase):
                 adata = json.loads(resp.read().decode("utf-8"))
                 self.assertEqual(len(adata["audits"][0]["near_duplicate_groups"]), 1)
 
+            # Scanning a nested subfolder should route _Duplicates to the owning top-level root
+            q_nested = urllib.parse.urlencode({"path": str(self.pics / "ToSort"), "near": "0"})
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/audit?{q_nested}") as resp:
+                ndata = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(ndata["audits"][0]["duplicates_root"], str(self.pics.resolve()))
+                self.assertEqual(ndata["audits"][0]["duplicates_label"], "Pictures/_Duplicates")
+
+            # Quarantining from a subfolder root still places files in top-level Pictures/_Duplicates
+            q_req = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/audit/quarantine-duplicates",
+                data=json.dumps({"root": str(self.pics / "ToSort"), "files": [str(lo_res)]}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(q_req) as resp:
+                q_receipt = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(q_receipt["move_count"], 1)
+            self.assertTrue((self.pics / "_Duplicates" / "scene_compressed.jpg").is_file())
+            self.assertFalse((self.pics / "ToSort" / "_Duplicates").exists())
+
             with self.assertRaises(urllib.error.HTTPError) as ctx:
                 urllib.request.urlopen(f"http://127.0.0.1:{port}/api/audit?path=/etc")
             self.assertEqual(ctx.exception.code, 403)

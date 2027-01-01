@@ -2,6 +2,12 @@
 
 All notable changes to `homeclean` are documented in this file.
 
+## [0.3.1] - 2027-01-01
+
+### Changed
+- **Unified `_Duplicates` per top-level directory:** Quarantining duplicates from any nested subfolder (and Quick-Slice collision duplicates) now consolidates into one `_Duplicates` folder per top-level home directory (e.g., `Pictures/_Duplicates`, `Documents/_Duplicates`), matching `_TrashReview`.
+- **Clickable Duplicate Filter Pills & Split Bulk Actions:** Made the `All`, `exact`, `visual near`, and `no-ext` badges interactive category filters, and split bulk quarantine into separate **Move All Exact** and **Move Marked Near** buttons so 100%-identical copies can be cleared in one click while near-matches remain separate for case-by-case review.
+
 ## [0.3.0] - 2026-12-31
 
 ### Added

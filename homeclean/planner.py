@@ -608,9 +608,12 @@ def build_quick_slice_plan(
     folder: Path,
     preset: str,
     settings: dict[str, Any],
+    *,
+    duplicates_root: Path | None = None,
 ) -> dict[str, Any]:
     """Generate a non-destructive dry-run Quick-Slice plan for loose files in any folder."""
     root = folder.resolve()
+    dup_base = duplicates_root.resolve() if duplicates_root is not None else root
     ignore_ext = set(settings.get("ignore_extensions", []))
     ignore_names = set(settings.get("ignore_names", []))
     collision_mode = settings.get("collision_mode", "rename")
@@ -640,7 +643,7 @@ def build_quick_slice_plan(
         except ValueError:
             continue
 
-        dup_dir = (root / duplicates_folder).resolve()
+        dup_dir = (dup_base / duplicates_folder).resolve()
         target_path, status = resolve_destination_path(
             f,
             dest_dir,
@@ -652,7 +655,10 @@ def build_quick_slice_plan(
             continue
 
         planned_targets.add(target_path)
-        rel_display = str(target_path.parent.relative_to(root))
+        try:
+            rel_display = str(target_path.parent.relative_to(root))
+        except ValueError:
+            rel_display = f"{dup_base.name}/{duplicates_folder}"
         by_destination[rel_display] = by_destination.get(rel_display, 0) + 1
 
         moves.append({
