@@ -328,7 +328,18 @@
               <span>Visual near-duplicates (images)</span>
             </label>
           </div>
-          <button id="btn-run-audit" class="btn btn-primary">Scan Now</button>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <button id="btn-toggle-ignores" type="button" class="btn btn-ghost btn-sm">Ignored Groups (0)</button>
+            <button id="btn-run-audit" class="btn btn-primary">Scan Now</button>
+          </div>
+        </div>
+
+        <div id="audit-ignores-drawer" class="unmatched-box hidden" style="margin-top:0;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
+            <strong style="font-size:13px;">Dismissed ("Not Duplicates") Groups</strong>
+            <span class="muted" style="font-size:12px;">Hidden from future scans unless a new matching file appears</span>
+          </div>
+          <div id="audit-ignores-list"></div>
         </div>
       </div>
 

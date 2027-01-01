@@ -534,6 +534,67 @@ class HomecleanTests(unittest.TestCase):
         matched_names = [f["name"] for f in groups[0]["files"]]
         self.assertEqual(matched_names, ["sweater_a.png", "sweater_a_small.jpg"])
 
+    def test_ignore_not_duplicates_persists_and_restores(self) -> None:
+        server = HomecleanServer(
+            ("127.0.0.1", 0),
+            config_path=self.cfg_path,
+            data_dir=self.data_dir,
+            cache_dir=self.cache_dir,
+        )
+        port = server.server_address[1]
+        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t.start()
+        try:
+            q = urllib.parse.urlencode({"path": str(self.pics), "near": "0"})
+            # Initially 1 exact duplicate group (IMG_20240101_120000.jpg + (1).jpg)
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/audit?{q}") as resp:
+                a1 = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(len(a1["audits"][0]["duplicate_groups"]), 1)
+                pair_paths = [f["path"] for f in a1["audits"][0]["duplicate_groups"][0]["files"]]
+
+            # Dismiss as Not Duplicates
+            req_ign = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/audit/ignore",
+                data=json.dumps({"files": pair_paths}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_ign) as resp:
+                ign_res = json.loads(resp.read().decode("utf-8"))
+                ign_id = ign_res["ignore"]["id"]
+
+            # Re-scan: group is hidden and ignored_hidden == 1
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/audit?{q}") as resp:
+                a2 = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(len(a2["audits"][0]["duplicate_groups"]), 0)
+                self.assertEqual(a2["audits"][0]["ignored_hidden"], 1)
+
+            # Adding a new 3rd identical file MUST still trigger a duplicate group
+            third = self.pics / "IMG_20240101_120000(2).jpg"
+            third.write_bytes(b"\xff\xd8\xff\xe0same-bytes")
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/audit?{q}") as resp:
+                a3 = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(len(a3["audits"][0]["duplicate_groups"]), 1)
+            third.unlink()
+
+            # Un-ignore restores original pair
+            req_un = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/audit/unignore",
+                data=json.dumps({"id": ign_id}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_un) as resp:
+                un_res = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(un_res["removed"])
+
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/audit?{q}") as resp:
+                a4 = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(len(a4["audits"][0]["duplicate_groups"]), 1)
+        finally:
+            server.shutdown()
+            server.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

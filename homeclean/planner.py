@@ -19,6 +19,7 @@ from .detector import (
     get_image_meta,
     sha256_file,
 )
+from .ignores import is_group_ignored
 
 
 def list_loose_files(
@@ -396,6 +397,7 @@ def build_folder_audit(
     ignore_extensions: set[str] | None = None,
     ignore_names: set[str] | None = None,
     cache_dir: Path | None = None,
+    ignored_groups: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Audit any folder for exact duplicates, visual near-duplicates, and extensionless files."""
     root = folder.resolve()
@@ -462,6 +464,25 @@ def build_folder_audit(
             cache_dir=cache_dir,
         )
 
+    # Filter out groups previously dismissed by the user as "Not Duplicates"
+    ignored_hidden = 0
+    if ignored_groups:
+        kept_exact = []
+        for g in exact_dupes:
+            if is_group_ignored([f["path"] for f in g["files"]], ignored_groups):
+                ignored_hidden += 1
+            else:
+                kept_exact.append(g)
+        exact_dupes = kept_exact
+
+        kept_near = []
+        for g in near_dupes:
+            if is_group_ignored([f["path"] for f in g["files"]], ignored_groups):
+                ignored_hidden += 1
+            else:
+                kept_near.append(g)
+        near_dupes = kept_near
+
     oddballs: list[dict[str, Any]] = []
     for f in source_files:
         if f.suffix == "":
@@ -490,6 +511,7 @@ def build_folder_audit(
         "near_enabled": near_duplicates,
         "loose_count": len(source_files),
         "compare_count": compare_count,
+        "ignored_hidden": ignored_hidden,
         "duplicate_groups": exact_dupes,
         "near_duplicate_groups": near_dupes,
         "oddballs": oddballs,

@@ -87,26 +87,30 @@ function esc(str) {
     .replace(/"/g, "&quot;");
 }
 
-function toast(message, { type = "info", undoRunId = null } = {}) {
+function toast(message, { type = "info", undoRunId = null, undoCallback = null } = {}) {
   const container = $("#toast-container");
   const el = document.createElement("div");
   el.className = `toast ${type}`;
   el.innerHTML = `<span>${esc(message)}</span>`;
 
-  if (undoRunId) {
+  if (undoRunId || undoCallback) {
     const btn = document.createElement("button");
     btn.className = "btn btn-secondary btn-sm";
     btn.textContent = "Undo";
     btn.addEventListener("click", async () => {
       btn.disabled = true;
-      await performUndo(undoRunId);
+      if (undoCallback) {
+        await undoCallback();
+      } else if (undoRunId) {
+        await performUndo(undoRunId);
+      }
       el.remove();
     });
     el.appendChild(btn);
   }
 
   container.appendChild(el);
-  setTimeout(() => el.remove(), undoRunId ? 8500 : 4500);
+  setTimeout(() => el.remove(), undoRunId || undoCallback ? 8500 : 4500);
 }
 
 /* ---------------- TABS ---------------- */
@@ -123,6 +127,8 @@ function switchTab(tabName) {
     if (initialPath) {
       openVisualFolder(initialPath);
     }
+  } else if (tabName === "audit") {
+    loadIgnoredGroupsList();
   } else if (tabName === "history") {
     loadHistory();
   }
@@ -1269,12 +1275,59 @@ async function runAudit() {
     const data = await api(`/api/audit?${params.toString()}`);
     const audits = data.audits || [];
     state.auditLastResults = audits;
+    if (typeof data.total_ignored_rules === "number") {
+      $("#btn-toggle-ignores").textContent = `Ignored Groups (${data.total_ignored_rules})`;
+    }
     const html = audits.map((a, aIdx) => renderAuditSection(a, aIdx)).join("");
     box.innerHTML = html || `<div class="empty-state card">Nothing to report.</div>`;
     wireAuditActions();
   } catch (err) {
     box.innerHTML = `<div class="empty-state card">${esc(err.message)}</div>`;
   }
+}
+
+async function loadIgnoredGroupsList() {
+  try {
+    const data = await api("/api/audit/ignores");
+    const ignores = data.ignores || [];
+    $("#btn-toggle-ignores").textContent = `Ignored Groups (${ignores.length})`;
+    const listEl = $("#audit-ignores-list");
+    if (!ignores.length) {
+      listEl.innerHTML = `<p class="muted" style="margin:0;font-size:12px;">No dismissed groups yet. Click <strong>Not Duplicates</strong> on any group to permanently hide it from future scans.</p>`;
+      return;
+    }
+    listEl.innerHTML = ignores
+      .map(
+        (ig) => `
+        <div class="oddball-row" style="margin-top:6px;">
+          <div style="min-width:0;">
+            <span class="mono" style="font-weight:550;">${esc(ig.label)}</span>
+            <span class="pill" style="margin-left:8px;">${ig.count || ig.paths.length} files</span>
+            <span class="muted" style="margin-left:8px;font-size:11px;">${fmtDate(ig.created_at)}</span>
+          </div>
+          <button type="button" class="btn btn-ghost btn-sm btn-restore-ignore" data-id="${esc(ig.id)}">Restore</button>
+        </div>
+      `
+      )
+      .join("");
+
+    listEl.querySelectorAll(".btn-restore-ignore").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        btn.disabled = true;
+        try {
+          await api("/api/audit/unignore", {
+            method: "POST",
+            body: JSON.stringify({ id: btn.dataset.id }),
+          });
+          toast("Restored group — click Scan Now to see it again.", { type: "success" });
+          await loadIgnoredGroupsList();
+        } catch (err) {
+          toast(err.message, { type: "error" });
+          btn.disabled = false;
+        }
+      });
+    });
+  } catch (_) {}
 }
 
 function renderDuplicateGroupCard(group, rootPath, groupKey, isNear) {
@@ -1296,6 +1349,7 @@ function renderDuplicateGroupCard(group, rootPath, groupKey, isNear) {
           <span class="muted">(${fmtBytes(group.wasted_bytes)} extra)</span>
         </div>
         <div class="dup-group-actions">
+          <button type="button" class="btn btn-ghost btn-sm btn-group-ignore" title="Mark these remaining files as Not Duplicates so they won't appear in future scans">Not Duplicates</button>
           <button type="button" class="btn btn-ghost btn-sm btn-group-keep-all" title="Mark all files in this group as Keep">Keep All</button>
           <button type="button" class="btn btn-ghost btn-sm btn-group-mark-all" title="Mark all files in this group to move to _Duplicates">Mark All</button>
           <button type="button" class="btn btn-secondary btn-sm btn-quarantine-group" ${initialMoveCount === 0 ? "disabled" : ""}>
@@ -1357,6 +1411,7 @@ function renderAuditSection(audit, aIdx) {
   const scopeNote = audit.compare_root
     ? `${audit.loose_count} file(s) vs ${audit.compare_count} in ${audit.compare_root}`
     : `${audit.loose_count} file(s) scanned${audit.recursive ? " (recursive)" : " (loose only)"}`;
+  const ignoredNote = audit.ignored_hidden ? ` · ${audit.ignored_hidden} ignored` : "";
 
   const dupsHtml = exactGroups.length
     ? exactGroups.map((g, gIdx) => renderDuplicateGroupCard(g, dupRoot, `ex-${aIdx}-${gIdx}`, false)).join("")
@@ -1393,7 +1448,7 @@ function renderAuditSection(audit, aIdx) {
       <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
         <div>
           <h2 style="margin:0;">${esc(audit.profile_name)}</h2>
-          <div class="muted" style="font-size:12px;">${esc(audit.root)} · ${esc(scopeNote)} · Target: <code>${esc(dupLabel)}</code></div>
+          <div class="muted" style="font-size:12px;">${esc(audit.root)} · ${esc(scopeNote + ignoredNote)} · Target: <code>${esc(dupLabel)}</code></div>
         </div>
         <div class="audit-filter-bar">
           <button type="button" class="pill audit-filter-pill active-filter" data-filter="all" title="Show all categories">All</button>
@@ -1587,6 +1642,44 @@ function wireAuditActions() {
         if (chev) chev.textContent = shouldCollapse ? "▸" : "▾";
         if (toggle) toggle.setAttribute("aria-expanded", shouldCollapse ? "false" : "true");
       });
+    });
+  });
+
+  // Dismiss group permanently as "Not Duplicates" (won't appear in future scans)
+  $$(".btn-group-ignore").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const group = btn.closest(".dup-group");
+      const section = btn.closest(".audit-section-card");
+      const files = Array.from(group.querySelectorAll(".dup-file-card")).map((c) => c.dataset.path);
+      if (files.length < 2) return;
+      btn.disabled = true;
+      try {
+        const res = await api("/api/audit/ignore", {
+          method: "POST",
+          body: JSON.stringify({ files }),
+        });
+        const ign = res.ignore;
+        group.remove();
+        updateAuditSectionCounters(section);
+        loadIgnoredGroupsList();
+        toast(`Dismissed ${files.length} files as Not Duplicates — won't show up again.`, {
+          type: "success",
+          undoCallback: async () => {
+            await api("/api/audit/unignore", {
+              method: "POST",
+              body: JSON.stringify({ id: ign.id }),
+            });
+            toast("Restored dismissed group.", { type: "success" });
+            await loadIgnoredGroupsList();
+            if ($("#tab-audit").classList.contains("active")) {
+              await runAudit();
+            }
+          },
+        });
+      } catch (err) {
+        toast(err.message, { type: "error" });
+        btn.disabled = false;
+      }
     });
   });
 
@@ -1976,6 +2069,12 @@ function initEvents() {
       state.auditCustomPath = null;
     }
     refreshAuditSubfolders();
+  });
+  $("#btn-toggle-ignores").addEventListener("click", async () => {
+    const drawer = $("#audit-ignores-drawer");
+    const willOpen = drawer.classList.contains("hidden");
+    drawer.classList.toggle("hidden", !willOpen);
+    if (willOpen) await loadIgnoredGroupsList();
   });
   $("#btn-run-audit").addEventListener("click", runAudit);
   $("#btn-refresh-history").addEventListener("click", loadHistory);

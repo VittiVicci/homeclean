@@ -2,6 +2,12 @@
 
 All notable changes to `homeclean` are documented in this file.
 
+## [0.3.3] - 2027-01-01
+
+### Added
+- **Persistent "Not Duplicates" Dismissal:** Added a **Not Duplicates** button on every duplicate group card that removes the group in place and saves it locally (`~/.local/share/homeclean/ignored_duplicates.json`) so dismissed file sets won't reappear on future scans (while still surfacing any newly added matching file).
+- **Ignored Groups Drawer & Undo:** Added an **Ignored Groups (N)** drawer in **Duplicates & Oddballs** to inspect and **Restore** dismissed groups anytime, plus an instant **Undo** toast right after dismissing.
+
 ## [0.3.2] - 2027-01-01
 
 ### Added

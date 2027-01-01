@@ -30,6 +30,7 @@ from .detector import (
     get_image_dimensions,
 )
 from .executor import execute_moves, list_history, undo_run
+from .ignores import add_ignored_group, load_ignored_groups, remove_ignored_group
 from .planner import (
     build_folder_audit,
     build_overview,
@@ -167,6 +168,9 @@ class HomecleanHandler(BaseHTTPRequestHandler):
                 self._handle_quick_slice_plan(query)
             elif route == "/api/audit":
                 self._handle_audit(query)
+            elif route == "/api/audit/ignores":
+                ignores = load_ignored_groups(data_dir=self.server.data_dir)
+                self._send_json({"ignores": ignores})
             elif route == "/api/thumb":
                 self._handle_thumb(query)
             elif route == "/api/media":
@@ -197,6 +201,10 @@ class HomecleanHandler(BaseHTTPRequestHandler):
                 self._handle_visual_mkdir(body)
             elif route == "/api/audit/quarantine-duplicates":
                 self._handle_quarantine_duplicates(body)
+            elif route == "/api/audit/ignore":
+                self._handle_audit_ignore(body)
+            elif route == "/api/audit/unignore":
+                self._handle_audit_unignore(body)
             elif route == "/api/audit/rename-ext":
                 self._handle_rename_ext(body)
             elif route == "/api/config/toggle":
@@ -693,6 +701,8 @@ class HomecleanHandler(BaseHTTPRequestHandler):
                 self._send_json({"error": "Compare folder not found or outside allowed roots."}, status=403)
                 return
 
+        ignored_groups = load_ignored_groups(data_dir=self.server.data_dir)
+
         if raw_path:
             target = Path(raw_path).expanduser().resolve()
             if not target.is_dir() or not is_within_allowed_roots(target, allowed):
@@ -712,10 +722,11 @@ class HomecleanHandler(BaseHTTPRequestHandler):
                 compare_folder=compare_path,
                 compare_recursive=compare_recursive,
                 cache_dir=self.server.cache_dir,
+                ignored_groups=ignored_groups,
             )
             audit["duplicates_root"] = str(owning_root)
             audit["duplicates_label"] = f"{root_name}/{dup_folder}"
-            self._send_json({"audits": [audit]})
+            self._send_json({"audits": [audit], "total_ignored_rules": len(ignored_groups)})
             return
 
         if profile_id and profile_id != "all":
@@ -733,10 +744,11 @@ class HomecleanHandler(BaseHTTPRequestHandler):
                 compare_folder=compare_path,
                 compare_recursive=compare_recursive,
                 cache_dir=self.server.cache_dir,
+                ignored_groups=ignored_groups,
             )
             audit["duplicates_root"] = audit["root"]
             audit["duplicates_label"] = f"{matches[0]['name']}/{dup_folder}"
-            self._send_json({"audits": [audit]})
+            self._send_json({"audits": [audit], "total_ignored_rules": len(ignored_groups)})
             return
 
         dup_folder = settings.get("duplicates_folder", "_Duplicates")
@@ -749,11 +761,31 @@ class HomecleanHandler(BaseHTTPRequestHandler):
                 near_duplicates=near_enabled,
                 max_distance=threshold,
                 cache_dir=self.server.cache_dir,
+                ignored_groups=ignored_groups,
             )
             a["duplicates_root"] = a["root"]
             a["duplicates_label"] = f"{p['name']}/{dup_folder}"
             audits.append(a)
-        self._send_json({"audits": audits})
+        self._send_json({"audits": audits, "total_ignored_rules": len(ignored_groups)})
+
+    def _handle_audit_ignore(self, body: dict[str, Any]) -> None:
+        cfg = self.server.get_config()
+        allowed = get_allowed_roots(cfg)
+        files = body.get("files", [])
+        label = str(body.get("label", "")).strip()
+        if not isinstance(files, list) or len(files) < 2:
+            self._send_json({"error": "At least two files are required."}, status=400)
+            return
+        record = add_ignored_group(files, allowed_roots=allowed, label=label, data_dir=self.server.data_dir)
+        self._send_json({"ok": True, "ignore": record})
+
+    def _handle_audit_unignore(self, body: dict[str, Any]) -> None:
+        ignore_id = str(body.get("id", "")).strip()
+        if not ignore_id:
+            self._send_json({"error": "id is required."}, status=400)
+            return
+        removed = remove_ignored_group(ignore_id, data_dir=self.server.data_dir)
+        self._send_json({"ok": True, "removed": removed, "id": ignore_id})
 
     def _handle_quarantine_duplicates(self, body: dict[str, Any]) -> None:
         cfg = self.server.get_config()
