@@ -997,6 +997,34 @@ body {
   display: none;
 }
 
+/* Inline Double-Click Rename */
+.renameable {
+  cursor: text;
+  border-radius: 4px;
+  transition: background 0.1s ease, color 0.1s ease;
+}
+
+.renameable:hover {
+  background: rgba(91, 140, 255, 0.16);
+  text-decoration: underline;
+  text-decoration-style: dotted;
+  text-underline-offset: 2px;
+}
+
+.inline-rename-input {
+  width: 100%;
+  min-width: 120px;
+  background: #0d1118;
+  color: var(--text);
+  border: 1.5px solid var(--accent);
+  border-radius: 5px;
+  padding: 2px 6px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  outline: none;
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
 .lightbox-media img,
 .lightbox-media video {
   max-width: 100%;

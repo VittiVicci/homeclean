@@ -2,6 +2,12 @@
 
 All notable changes to `homeclean` are documented in this file.
 
+## [0.3.4] - 2027-01-01
+
+### Added
+- **Inline Double-Click to Rename:** Double-click any filename in **Duplicates & Oddballs**, **Visual Sorter Grid**, **Speed-Sort**, or the **Lightbox** header to rename files in place (`POST /api/rename`). Pre-selects the filename stem, preserves the existing extension automatically when omitted, refuses overwrites (`409`), and logs every rename for one-click Undo.
+- **System Cache Thumbnail Detector (`Thumb::URI`):** Detects genuine GNOME/FreeDesktop thumbnail cache PNGs (strictly requiring `.png`, 32-character lowercase hex MD5 filename, ≤512px dimensions, and embedded `Thumb::URI` PNG metadata), separates them out of duplicate scans into a dedicated **System Cache Thumbnails** section (with clickable `cache` filter pill, sample metadata preview, and one-click move to `_TrashReview`), and adds a `System Cache Thumbnails` bucket to **Quick-Slice → Smart Image Buckets**.
+
 ## [0.3.3] - 2027-01-01
 
 ### Added

@@ -595,6 +595,131 @@ class HomecleanTests(unittest.TestCase):
             server.shutdown()
             server.server_close()
 
+    def test_inline_rename_preserves_extension_and_undo(self) -> None:
+        server = HomecleanServer(
+            ("127.0.0.1", 0),
+            config_path=self.cfg_path,
+            data_dir=self.data_dir,
+            cache_dir=self.cache_dir,
+        )
+        port = server.server_address[1]
+        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t.start()
+        try:
+            src = self.pics / "random_art.jpg"
+            # Rename with stem only -> auto-preserves .jpg
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/rename",
+                data=json.dumps({"path": str(src), "new_name": "clean_artwork"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req) as resp:
+                res = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(res["ok"])
+                self.assertEqual(res["name"], "clean_artwork.jpg")
+                run_id = res["run_id"]
+
+            renamed = self.pics / "clean_artwork.jpg"
+            self.assertTrue(renamed.is_file())
+            self.assertFalse(src.exists())
+
+            # Collision with an existing file returns 409 (never overwrites)
+            req_col = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/rename",
+                data=json.dumps({"path": str(renamed), "new_name": "IMG_20240101_120000.jpg"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(req_col)
+            self.assertEqual(ctx.exception.code, 409)
+
+            # Undo restores original filename cleanly
+            req_undo = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/undo",
+                data=json.dumps({"run_id": run_id}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_undo) as resp:
+                ures = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(ures["restored"], 1)
+
+            self.assertTrue(src.is_file())
+            self.assertFalse(renamed.exists())
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_freedesktop_cache_thumbnail_detection_and_safe_trash(self) -> None:
+        from PIL import Image, PngImagePlugin
+        from homeclean.detector import detect_cache_thumbnail
+        from homeclean.planner import build_quick_slice_plan
+
+        t_dir = self.pics / "ThumbTest"
+        t_dir.mkdir()
+
+        # Genuine FreeDesktop cache thumbnail: 32-char hex name + <=512px + Thumb::URI tag
+        cache_png = t_dir / "a1b2c3d4e5f60718293a4b5c6d7e8f90.png"
+        meta = PngImagePlugin.PngInfo()
+        meta.add_text("Thumb::URI", "file:///example/original.svg")
+        meta.add_text("Software", "GNOME::ThumbnailFactory")
+        Image.new("RGB", (256, 200), (50, 90, 140)).save(cache_png, format="PNG", pnginfo=meta)
+
+        # Lookalike 32-char hex PNG WITHOUT Thumb::URI -> MUST NOT be flagged
+        real_hex_png = t_dir / "0987654321fedcba0987654321fedcba.png"
+        Image.new("RGB", (256, 200), (50, 90, 140)).save(real_hex_png, format="PNG")
+
+        # Normal PNG -> MUST NOT be flagged
+        normal_png = t_dir / "my_artwork.png"
+        Image.new("RGB", (256, 200), (50, 90, 140)).save(normal_png, format="PNG")
+
+        self.assertIsNotNone(detect_cache_thumbnail(cache_png))
+        self.assertIsNone(detect_cache_thumbnail(real_hex_png))
+        self.assertIsNone(detect_cache_thumbnail(normal_png))
+
+        # Quick-Slice routes only the verified cache thumbnail to System Cache Thumbnails
+        cfg, _ = load_config(self.cfg_path)
+        qplan = build_quick_slice_plan(t_dir, "by_image_smart", cfg["settings"])
+        by_name = {m["name"]: m["dest_folder"] for m in qplan["moves"]}
+        self.assertEqual(by_name[cache_png.name], "System Cache Thumbnails")
+        self.assertNotEqual(by_name[real_hex_png.name], "System Cache Thumbnails")
+
+        # HTTP endpoint only moves verified cache thumbnails (ignores non-cache files even if passed)
+        server = HomecleanServer(
+            ("127.0.0.1", 0),
+            config_path=self.cfg_path,
+            data_dir=self.data_dir,
+            cache_dir=self.cache_dir,
+        )
+        port = server.server_address[1]
+        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t.start()
+        try:
+            q = urllib.parse.urlencode({"path": str(t_dir), "near": "1"})
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/audit?{q}") as resp:
+                adata = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(len(adata["audits"][0]["cache_thumbnails"]), 1)
+                self.assertEqual(adata["audits"][0]["cache_thumbnails"][0]["name"], cache_png.name)
+
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/audit/trash-cache-thumbs",
+                data=json.dumps({"root": str(t_dir), "files": [str(cache_png), str(real_hex_png), str(normal_png)]}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req) as resp:
+                receipt = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(receipt["move_count"], 1)
+
+            self.assertTrue((self.pics / "_TrashReview" / cache_png.name).is_file())
+            self.assertTrue(real_hex_png.is_file())
+            self.assertTrue(normal_png.is_file())
+        finally:
+            server.shutdown()
+            server.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

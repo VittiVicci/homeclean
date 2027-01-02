@@ -13,6 +13,7 @@ from .detector import (
     AUDIO_EXTENSIONS,
     IMAGE_EXTENSIONS,
     VIDEO_EXTENSIONS,
+    detect_cache_thumbnail,
     detect_magic_type,
     find_exact_duplicates,
     find_visual_near_duplicates,
@@ -416,8 +417,35 @@ def build_folder_audit(
         skip_dirs=skip_dirs,
     )
 
+    # Separate verified FreeDesktop/GNOME cache thumbnails first so they don't pollute duplicate scans
+    cache_thumbnails: list[dict[str, Any]] = []
+    cache_thumb_paths: set[Path] = set()
+    for f in source_files:
+        c_info = detect_cache_thumbnail(f)
+        if c_info is not None:
+            cache_thumb_paths.add(f)
+            try:
+                st = f.stat(follow_symlinks=False)
+                size = st.st_size
+                mtime = st.st_mtime
+            except OSError:
+                size = 0
+                mtime = 0.0
+            cache_thumbnails.append({
+                "path": str(f),
+                "name": f.name,
+                "rel_path": str(f.relative_to(root)) if recursive else f.name,
+                "size": size,
+                "mtime": mtime,
+                "dimensions": c_info["dimensions"],
+                "software": c_info["software"],
+                "source_uri": c_info["uri"],
+            })
+
+    clean_source_files = [f for f in source_files if f not in cache_thumb_paths]
+
     side_map: dict[Path, str] | None = None
-    scan_files = list(source_files)
+    scan_files = list(clean_source_files)
     compare_resolved: Path | None = None
     compare_count = 0
 
@@ -431,13 +459,13 @@ def build_folder_audit(
                 ignore_names=ign_names,
                 skip_dirs=skip_dirs,
             )
-            source_set = set(source_files)
-            compare_only = [f for f in compare_files if f not in source_set]
+            source_set = set(clean_source_files)
+            compare_only = [f for f in compare_files if f not in source_set and detect_cache_thumbnail(f) is None]
             compare_count = len(compare_only)
-            side_map = {f: "source" for f in source_files}
+            side_map = {f: "source" for f in clean_source_files}
             for f in compare_only:
                 side_map[f] = "compare"
-            scan_files = source_files + compare_only
+            scan_files = clean_source_files + compare_only
 
     exact_dupes = find_exact_duplicates(
         scan_files,
@@ -512,6 +540,8 @@ def build_folder_audit(
         "loose_count": len(source_files),
         "compare_count": compare_count,
         "ignored_hidden": ignored_hidden,
+        "cache_thumbnails": cache_thumbnails,
+        "cache_thumbnails_bytes": sum(c["size"] for c in cache_thumbnails),
         "duplicate_groups": exact_dupes,
         "near_duplicate_groups": near_dupes,
         "oddballs": oddballs,
@@ -589,6 +619,9 @@ def _classify_quick_slice(file_path: Path, preset: str) -> tuple[str | None, str
             return "Tiny & Icons", "Icon file"
         if ext not in IMAGE_EXTENSIONS:
             return None, "Non-image"
+
+        if detect_cache_thumbnail(file_path) is not None:
+            return "System Cache Thumbnails", "GNOME/FreeDesktop Thumb::URI cache"
 
         if SCREENSHOT_RE.search(name):
             return "Screenshots", "Screenshot filename"

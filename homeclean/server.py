@@ -201,12 +201,16 @@ class HomecleanHandler(BaseHTTPRequestHandler):
                 self._handle_visual_mkdir(body)
             elif route == "/api/audit/quarantine-duplicates":
                 self._handle_quarantine_duplicates(body)
+            elif route == "/api/audit/trash-cache-thumbs":
+                self._handle_trash_cache_thumbs(body)
             elif route == "/api/audit/ignore":
                 self._handle_audit_ignore(body)
             elif route == "/api/audit/unignore":
                 self._handle_audit_unignore(body)
             elif route == "/api/audit/rename-ext":
                 self._handle_rename_ext(body)
+            elif route == "/api/rename":
+                self._handle_rename(body)
             elif route == "/api/config/toggle":
                 self._handle_config_toggle(body)
             elif route == "/api/shutdown":
@@ -711,6 +715,7 @@ class HomecleanHandler(BaseHTTPRequestHandler):
             crumbs, _, root_name = self._build_breadcrumbs(target, cfg)
             owning_root = Path(crumbs[0]["path"]) if crumbs else target
             dup_folder = settings.get("duplicates_folder", "_Duplicates")
+            trash_folder = settings.get("trash_folder", "_TrashReview")
             label = " / ".join(c["name"] for c in crumbs)
             audit = build_folder_audit(
                 target,
@@ -726,6 +731,7 @@ class HomecleanHandler(BaseHTTPRequestHandler):
             )
             audit["duplicates_root"] = str(owning_root)
             audit["duplicates_label"] = f"{root_name}/{dup_folder}"
+            audit["trash_label"] = f"{root_name}/{trash_folder}"
             self._send_json({"audits": [audit], "total_ignored_rules": len(ignored_groups)})
             return
 
@@ -735,6 +741,7 @@ class HomecleanHandler(BaseHTTPRequestHandler):
                 self._send_json({"error": "Profile not found."}, status=404)
                 return
             dup_folder = settings.get("duplicates_folder", "_Duplicates")
+            trash_folder = settings.get("trash_folder", "_TrashReview")
             audit = build_profile_audit(
                 matches[0],
                 settings,
@@ -748,10 +755,12 @@ class HomecleanHandler(BaseHTTPRequestHandler):
             )
             audit["duplicates_root"] = audit["root"]
             audit["duplicates_label"] = f"{matches[0]['name']}/{dup_folder}"
+            audit["trash_label"] = f"{matches[0]['name']}/{trash_folder}"
             self._send_json({"audits": [audit], "total_ignored_rules": len(ignored_groups)})
             return
 
         dup_folder = settings.get("duplicates_folder", "_Duplicates")
+        trash_folder = settings.get("trash_folder", "_TrashReview")
         audits = []
         for p in cfg.get("profiles", []):
             a = build_profile_audit(
@@ -765,8 +774,54 @@ class HomecleanHandler(BaseHTTPRequestHandler):
             )
             a["duplicates_root"] = a["root"]
             a["duplicates_label"] = f"{p['name']}/{dup_folder}"
+            a["trash_label"] = f"{p['name']}/{trash_folder}"
             audits.append(a)
         self._send_json({"audits": audits, "total_ignored_rules": len(ignored_groups)})
+
+    def _handle_trash_cache_thumbs(self, body: dict[str, Any]) -> None:
+        cfg = self.server.get_config()
+        allowed = get_allowed_roots(cfg)
+        file_paths = body.get("files", [])
+        root_raw = body.get("root", "")
+        trash_folder = cfg.get("settings", {}).get("trash_folder", "_TrashReview")
+
+        if not file_paths or not root_raw:
+            self._send_json({"error": "files and root are required."}, status=400)
+            return
+
+        root = Path(root_raw).expanduser().resolve()
+        if not is_within_allowed_roots(root, allowed):
+            self._send_json({"error": "Root outside allowed directories."}, status=403)
+            return
+
+        crumbs, _, root_name = self._build_breadcrumbs(root, cfg)
+        owning_root = Path(crumbs[0]["path"]) if crumbs else root
+        dest_dir = owning_root / trash_folder
+
+        # Re-verify every file is genuinely a FreeDesktop cache thumbnail before moving
+        from .detector import detect_cache_thumbnail
+        verified_moves = []
+        for p_raw in file_paths:
+            p = Path(p_raw).expanduser().resolve()
+            if p.is_file() and is_within_allowed_roots(p, allowed) and detect_cache_thumbnail(p) is not None:
+                verified_moves.append({
+                    "source": str(p),
+                    "destination": str(dest_dir / p.name),
+                })
+
+        if not verified_moves:
+            self._send_json({"error": "No verified cache thumbnail files found to move."}, status=400)
+            return
+
+        receipt = execute_moves(
+            verified_moves,
+            label=f"Move {len(verified_moves)} cache thumbnail(s) → {root_name}/{trash_folder}",
+            kind="cache_thumbnails",
+            allowed_roots=allowed,
+            data_dir=self.server.data_dir,
+        )
+        self.server.invalidate_caches()
+        self._send_json(receipt)
 
     def _handle_audit_ignore(self, body: dict[str, Any]) -> None:
         cfg = self.server.get_config()
@@ -846,6 +901,64 @@ class HomecleanHandler(BaseHTTPRequestHandler):
         )
         self.server.invalidate_caches()
         self._send_json(receipt)
+
+    def _handle_rename(self, body: dict[str, Any]) -> None:
+        cfg = self.server.get_config()
+        allowed = get_allowed_roots(cfg)
+        src_raw = str(body.get("path", "")).strip()
+        raw_new_name = str(body.get("new_name", "")).strip()
+
+        if not src_raw or not raw_new_name:
+            self._send_json({"error": "path and new_name are required."}, status=400)
+            return
+
+        new_name = validate_safe_folder_name(raw_new_name)
+        src = Path(src_raw).expanduser().resolve()
+        if src.is_symlink() or not src.is_file() or not is_within_allowed_roots(src, allowed):
+            self._send_json({"error": "File not found or outside allowed roots."}, status=403)
+            return
+
+        # Auto-preserve existing file extension if user only typed a new stem
+        if src.suffix and Path(new_name).suffix == "":
+            new_name = new_name + src.suffix
+
+        dest = src.with_name(new_name)
+        if dest == src:
+            self._send_json({
+                "ok": True,
+                "unchanged": True,
+                "old_path": str(src),
+                "path": str(src),
+                "name": src.name,
+            })
+            return
+
+        if dest.exists():
+            self._send_json({"error": f"A file named '{new_name}' already exists in this folder."}, status=409)
+            return
+
+        receipt = execute_moves(
+            [{"source": str(src), "destination": str(dest)}],
+            label=f"Rename: {src.name} → {dest.name}",
+            kind="rename",
+            allowed_roots=allowed,
+            data_dir=self.server.data_dir,
+        )
+        self.server.invalidate_caches()
+        if receipt["move_count"] != 1:
+            msg = receipt["errors"][0]["error"] if receipt["errors"] else "Rename failed."
+            self._send_json({"error": msg}, status=400)
+            return
+
+        final_path = Path(receipt["moves"][0]["destination"])
+        self._send_json({
+            "ok": True,
+            "unchanged": False,
+            "old_path": str(src),
+            "path": str(final_path),
+            "name": final_path.name,
+            "run_id": receipt["run_id"],
+        })
 
     def _handle_config_toggle(self, body: dict[str, Any]) -> None:
         profile_id = body.get("profile_id", "")

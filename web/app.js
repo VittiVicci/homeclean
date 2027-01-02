@@ -113,6 +113,147 @@ function toast(message, { type = "info", undoRunId = null, undoCallback = null }
   setTimeout(() => el.remove(), undoRunId || undoCallback ? 8500 : 4500);
 }
 
+/* ---------------- INLINE DOUBLE-CLICK RENAME ---------------- */
+
+function startInlineRename(targetEl, { getPath, getName, onRenamed }) {
+  if (!targetEl || targetEl.dataset.editing === "1") return;
+  const currentPath = getPath();
+  const currentName = getName();
+  if (!currentPath || !currentName) return;
+
+  targetEl.dataset.editing = "1";
+  const originalText = targetEl.textContent;
+
+  const input = document.createElement("input");
+  input.type = "text";
+  input.className = "inline-rename-input";
+  input.value = currentName;
+
+  // Replace text content temporarily with the input
+  targetEl.textContent = "";
+  targetEl.appendChild(input);
+  input.focus();
+
+  // Select just the filename stem (before .ext) so typing preserves extension naturally
+  const dotIdx = currentName.lastIndexOf(".");
+  if (dotIdx > 0) {
+    input.setSelectionRange(0, dotIdx);
+  } else {
+    input.select();
+  }
+
+  let finished = false;
+  const cleanup = (displayText) => {
+    if (finished) return;
+    finished = true;
+    delete targetEl.dataset.editing;
+    targetEl.textContent = displayText;
+  };
+
+  const commit = async () => {
+    if (finished) return;
+    const raw = input.value.trim();
+    if (!raw || raw === currentName) {
+      cleanup(originalText);
+      return;
+    }
+    input.disabled = true;
+    try {
+      const res = await api("/api/rename", {
+        method: "POST",
+        body: JSON.stringify({ path: currentPath, new_name: raw }),
+      });
+      if (res.unchanged) {
+        cleanup(originalText);
+        return;
+      }
+      cleanup(res.name);
+      if (onRenamed) onRenamed(res);
+      toast(`Renamed → ${res.name}`, {
+        type: "success",
+        undoRunId: res.run_id || null,
+      });
+    } catch (err) {
+      cleanup(originalText);
+      toast(err.message, { type: "error" });
+    }
+  };
+
+  input.addEventListener("click", (e) => e.stopPropagation());
+  input.addEventListener("dblclick", (e) => e.stopPropagation());
+  input.addEventListener("keydown", (e) => {
+    e.stopPropagation();
+    if (e.key === "Enter") {
+      e.preventDefault();
+      commit();
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      cleanup(originalText);
+    }
+  });
+  input.addEventListener("blur", () => {
+    commit();
+  });
+}
+
+function syncRenamedItemInState(oldPath, newPath, newName) {
+  const newExt = newName.includes(".") ? "." + newName.split(".").pop().toLowerCase() : "(none)";
+
+  // Update visual grid/speed-sort items
+  for (const it of state.visualItems) {
+    if (it.path === oldPath) {
+      it.path = newPath;
+      it.name = newName;
+      it.ext = newExt;
+    }
+  }
+  if (state.visualSelected.has(oldPath)) {
+    state.visualSelected.delete(oldPath);
+    state.visualSelected.add(newPath);
+  }
+  if (state.hoveredItem && state.hoveredItem.path === oldPath) {
+    state.hoveredItem.path = newPath;
+    state.hoveredItem.name = newName;
+  }
+
+  // Update lightbox list items
+  for (const lbItem of state.lightboxItems) {
+    if (lbItem.path === oldPath) {
+      lbItem.path = newPath;
+      lbItem.name = newName;
+    }
+  }
+
+  // Update any matching duplicate card in the Audit tab DOM
+  $$(".dup-file-card").forEach((card) => {
+    if (card.dataset.path === oldPath) {
+      card.dataset.path = newPath;
+      const nameEl = card.querySelector(".dup-file-name");
+      if (nameEl) {
+        nameEl.dataset.name = newName;
+        nameEl.textContent = newName;
+      }
+      const img = card.querySelector(".audit-thumb-zoom");
+      if (img) {
+        img.dataset.path = newPath;
+        img.dataset.name = newName;
+      }
+    }
+  });
+
+  // Update any matching grid card in Visual Sorter DOM
+  $$(".thumb-card").forEach((card) => {
+    if (card.dataset.path === oldPath) {
+      card.dataset.path = newPath;
+      const nameEl = card.querySelector(".thumb-name");
+      if (nameEl) {
+        nameEl.textContent = newName;
+        nameEl.title = `${newName} (double-click to rename)`;
+      }
+    }
+  });
+}
+
 /* ---------------- TABS ---------------- */
 
 function switchTab(tabName) {
@@ -752,7 +893,7 @@ function renderVisualGrid(items) {
             <div class="thumb-check">✓</div>
           </div>
           <div class="thumb-meta">
-            <div class="thumb-name" title="${esc(item.name)}">${esc(item.name)}</div>
+            <div class="thumb-name renameable" title="${esc(item.name)} (double-click to rename)">${esc(item.name)}</div>
             <div class="thumb-sub">${esc(dims)} · ${fmtBytes(item.size)}</div>
           </div>
         </div>
@@ -792,6 +933,22 @@ function renderVisualGrid(items) {
       hideHoverPreview();
       if (item) openLightbox(item, items, idx);
     });
+
+    const nameEl = card.querySelector(".thumb-name");
+    if (nameEl && item) {
+      nameEl.addEventListener("click", (e) => {
+        if (nameEl.dataset.editing === "1") e.stopPropagation();
+      });
+      nameEl.addEventListener("dblclick", (e) => {
+        e.stopPropagation();
+        hideHoverPreview();
+        startInlineRename(nameEl, {
+          getPath: () => item.path,
+          getName: () => item.name,
+          onRenamed: (res) => syncRenamedItemInState(res.old_path, res.path, res.name),
+        });
+      });
+    }
 
     card.addEventListener("mouseenter", () => {
       state.hoveredItem = item;
@@ -890,7 +1047,10 @@ function renderLightboxCurrent() {
   }
 
   const dims = item.dimensions ? `${item.dimensions[0]}×${item.dimensions[1]} · ` : "";
-  $("#lightbox-title").textContent = item.name;
+  const lbTitle = $("#lightbox-title");
+  lbTitle.textContent = item.name;
+  lbTitle.classList.add("renameable");
+  lbTitle.title = "Double-click to rename";
   $("#lightbox-meta").textContent = `${dims}${fmtBytes(item.size)} · ${fmtDate(item.mtime)}`;
 
   const mediaUrl = `/api/media?path=${encodeURIComponent(item.path)}`;
@@ -936,7 +1096,10 @@ function renderSpeedSort(items) {
   const item = items[state.speedIndex];
   const dims = item.dimensions ? `${item.dimensions[0]}×${item.dimensions[1]} · ` : "";
   $("#speed-counter").textContent = `${state.speedIndex + 1} / ${state.visualTotalCount}`;
-  $("#speed-filename").textContent = item.name;
+  const speedName = $("#speed-filename");
+  speedName.textContent = item.name;
+  speedName.classList.add("renameable");
+  speedName.title = "Double-click to rename";
   $("#speed-meta").textContent = `${dims}${fmtBytes(item.size)} · ${fmtDate(item.mtime)}`;
 
   // Pre-fetch next batch in Speed-Sort when nearing end of loaded items
@@ -1371,11 +1534,17 @@ function renderDuplicateGroupCard(group, rootPath, groupKey, isNear) {
                 : "";
             const toggleClass = markedMove ? "pill pill-amber dup-toggle-btn" : "pill pill-green dup-toggle-btn";
             const toggleLabel = markedMove ? "Move → _Duplicates" : "Keep";
+            const relRaw = f.rel_path || f.name;
+            const slashIdx = relRaw.lastIndexOf("/");
+            const dirPrefix = slashIdx >= 0 ? relRaw.slice(0, slashIdx + 1) : "";
+            const baseName = slashIdx >= 0 ? relRaw.slice(slashIdx + 1) : relRaw;
             return `
               <div class="dup-file-card ${markedMove ? "marked-move" : ""}" data-path="${esc(f.path)}" data-move="${markedMove ? "1" : "0"}">
                 ${thumb}
                 <div style="min-width:0;flex:1;">
-                  <div class="mono" style="word-break:break-all;font-weight:550;">${esc(f.rel_path || f.name)}</div>
+                  <div class="mono" style="word-break:break-all;font-weight:550;">
+                    ${dirPrefix ? `<span class="muted">${esc(dirPrefix)}</span>` : ""}<span class="dup-file-name renameable" data-name="${esc(baseName)}" title="Double-click to rename">${esc(baseName)}</span>
+                  </div>
                   <div class="muted" style="font-size:11px;margin:3px 0 5px;">${fmtBytes(f.size)} · ${fmtDate(f.mtime)}</div>
                   <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;">
                     <button type="button" class="${toggleClass}" title="Click to toggle Keep vs Move">${toggleLabel}</button>
@@ -1396,8 +1565,10 @@ function renderAuditSection(audit, aIdx) {
   const exactGroups = audit.duplicate_groups || [];
   const nearGroups = audit.near_duplicate_groups || [];
   const oddballs = audit.oddballs || [];
+  const cacheThumbs = audit.cache_thumbnails || [];
   const dupRoot = audit.duplicates_root || audit.root;
   const dupLabel = audit.duplicates_label || "_Duplicates";
+  const trashLabel = audit.trash_label || "_TrashReview";
 
   const exactMarkedCount = exactGroups.reduce(
     (sum, g) => sum + g.files.filter((f) => !f.keep_suggested).length,
@@ -1412,6 +1583,41 @@ function renderAuditSection(audit, aIdx) {
     ? `${audit.loose_count} file(s) vs ${audit.compare_count} in ${audit.compare_root}`
     : `${audit.loose_count} file(s) scanned${audit.recursive ? " (recursive)" : " (loose only)"}`;
   const ignoredNote = audit.ignored_hidden ? ` · ${audit.ignored_hidden} ignored` : "";
+
+  const cacheHtml = cacheThumbs.length
+    ? `
+      <div class="dup-group" style="border-color:rgba(239,100,97,0.35);">
+        <div class="dup-group-head" style="margin-bottom:8px;">
+          <div>
+            <strong>${cacheThumbs.length} verified GNOME/FreeDesktop cache thumbnail(s)</strong>
+            <span class="muted"> · ${fmtBytes(audit.cache_thumbnails_bytes || 0)} total · tagged with <code>Thumb::URI</code> inside PNG metadata (originals untouched)</span>
+          </div>
+          <button type="button" class="btn btn-danger-ghost btn-sm btn-trash-cache-thumbs"
+            data-section="${aIdx}"
+            data-root="${esc(dupRoot)}"
+            data-trash-label="${esc(trashLabel)}">
+            Move All (${cacheThumbs.length}) → ${esc(trashLabel)}
+          </button>
+        </div>
+        <details>
+          <summary class="muted" style="cursor:pointer;font-size:12px;">Preview sample metadata (${Math.min(25, cacheThumbs.length)} of ${cacheThumbs.length})</summary>
+          <div style="margin-top:8px;max-height:200px;overflow-y:auto;display:flex;flex-direction:column;gap:4px;">
+            ${cacheThumbs
+              .slice(0, 25)
+              .map(
+                (c) => `
+                <div class="mono" style="font-size:11px;color:var(--muted);">
+                  <strong style="color:var(--text);">${esc(c.rel_path || c.name)}</strong>
+                  (${c.dimensions[0]}×${c.dimensions[1]}, ${fmtBytes(c.size)}) ← ${esc(c.source_uri)}
+                </div>
+              `
+              )
+              .join("")}
+          </div>
+        </details>
+      </div>
+    `
+    : "";
 
   const dupsHtml = exactGroups.length
     ? exactGroups.map((g, gIdx) => renderDuplicateGroupCard(g, dupRoot, `ex-${aIdx}-${gIdx}`, false)).join("")
@@ -1452,11 +1658,21 @@ function renderAuditSection(audit, aIdx) {
         </div>
         <div class="audit-filter-bar">
           <button type="button" class="pill audit-filter-pill active-filter" data-filter="all" title="Show all categories">All</button>
+          ${cacheThumbs.length ? `<button type="button" class="pill pill-red audit-filter-pill audit-badge-cache" data-filter="cache" title="Click to show only verified system cache thumbnails">${cacheThumbs.length} cache</button>` : ""}
           <button type="button" class="pill audit-filter-pill audit-badge-exact ${exactGroups.length ? "pill-amber" : "pill-green"}" data-filter="exact" title="Click to show only 100% exact duplicates">${exactGroups.length} exact</button>
           <button type="button" class="pill audit-filter-pill audit-badge-near ${nearGroups.length ? "pill-accent" : ""}" data-filter="near" title="Click to show only visual near-duplicates">${nearGroups.length} visual near</button>
           <button type="button" class="pill audit-filter-pill audit-badge-odd" data-filter="odd" title="Click to show only extensionless files">${oddballs.length} no-ext</button>
         </div>
       </div>
+
+      ${
+        cacheThumbs.length
+          ? `<div class="audit-subsection" data-subkind="cache" style="margin-top:16px;">
+              <div class="dest-group-title">System Cache Thumbnails (GNOME / FreeDesktop)</div>
+              ${cacheHtml}
+            </div>`
+          : ""
+      }
 
       <div class="audit-subsection" data-subkind="exact" style="margin-top:16px;">
         <div class="audit-subhead">
@@ -1594,6 +1810,57 @@ function wireAuditActions() {
       const current = section.dataset.filter || "all";
       const next = clicked === current && clicked !== "all" ? "all" : clicked;
       applyAuditFilter(section, next);
+    });
+  });
+
+  // One-click move for verified GNOME/FreeDesktop cache thumbnails -> _TrashReview
+  $$(".btn-trash-cache-thumbs").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const secIdx = Number(btn.dataset.section);
+      const audit = state.auditLastResults[secIdx];
+      const files = (audit?.cache_thumbnails || []).map((c) => c.path);
+      if (!files.length) return;
+      const root = btn.dataset.root;
+      const trashLabel = btn.dataset.trashLabel || "_TrashReview";
+      const section = btn.closest(".audit-section-card");
+      btn.disabled = true;
+      btn.textContent = `Moving ${files.length}...`;
+      try {
+        const receipt = await api("/api/audit/trash-cache-thumbs", {
+          method: "POST",
+          body: JSON.stringify({ root, files }),
+        });
+        toast(`Moved ${receipt.move_count} cache thumbnail(s) → ${trashLabel}.`, {
+          type: "success",
+          undoRunId: receipt.run_id,
+        });
+        section?.querySelector('.audit-subsection[data-subkind="cache"]')?.remove();
+        section?.querySelector(".audit-badge-cache")?.remove();
+        if (section && section.dataset.filter === "cache") {
+          applyAuditFilter(section, "all");
+        }
+        loadOverview();
+      } catch (err) {
+        toast(err.message, { type: "error" });
+        btn.disabled = false;
+        btn.textContent = `Move All (${files.length}) → ${trashLabel}`;
+      }
+    });
+  });
+
+  // Double-click any filename in Duplicates to rename it inline
+  $$(".dup-file-name").forEach((nameEl) => {
+    nameEl.addEventListener("dblclick", (e) => {
+      e.stopPropagation();
+      const card = nameEl.closest(".dup-file-card");
+      startInlineRename(nameEl, {
+        getPath: () => card.dataset.path,
+        getName: () => nameEl.dataset.name || nameEl.textContent.trim(),
+        onRenamed: (res) => {
+          nameEl.dataset.name = res.name;
+          syncRenamedItemInState(res.old_path, res.path, res.name);
+        },
+      });
     });
   });
 
@@ -2034,6 +2301,30 @@ function initEvents() {
   $("#btn-close-lightbox").addEventListener("click", closeLightbox);
   $("#btn-lightbox-prev").addEventListener("click", () => stepLightbox(-1));
   $("#btn-lightbox-next").addEventListener("click", () => stepLightbox(1));
+  $("#lightbox-title").addEventListener("dblclick", (e) => {
+    e.stopPropagation();
+    const item = state.lightboxItems[state.lightboxIndex];
+    if (!item) return;
+    startInlineRename($("#lightbox-title"), {
+      getPath: () => item.path,
+      getName: () => item.name,
+      onRenamed: (res) => {
+        syncRenamedItemInState(res.old_path, res.path, res.name);
+      },
+    });
+  });
+  $("#speed-filename").addEventListener("dblclick", (e) => {
+    e.stopPropagation();
+    const item = state.visualItems[state.speedIndex];
+    if (!item) return;
+    startInlineRename($("#speed-filename"), {
+      getPath: () => item.path,
+      getName: () => item.name,
+      onRenamed: (res) => {
+        syncRenamedItemInState(res.old_path, res.path, res.name);
+      },
+    });
+  });
   $("#lightbox-dup-toggle").addEventListener("click", () => {
     const item = state.lightboxItems[state.lightboxIndex];
     if (!item?.dupCard) return;

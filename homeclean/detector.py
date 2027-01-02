@@ -141,6 +141,40 @@ def detect_magic_type(path: Path) -> dict[str, str]:
     return {"kind": "binary", "label": "Binary file (unknown)", "suggested_ext": ""}
 
 
+_HEX32_CHARS = set("0123456789abcdef")
+
+
+def detect_cache_thumbnail(path: Path) -> dict[str, Any] | None:
+    """Identify genuine FreeDesktop/GNOME cache thumbnails via strict PNG metadata & naming checks.
+
+    Requires: .png extension, 32-char lowercase hex MD5 filename, header dimensions <= 512px,
+    and an embedded 'Thumb::URI' PNG tEXt tag (written exclusively by thumbnail factories).
+    """
+    if path.suffix.lower() != ".png":
+        return None
+    stem = path.stem
+    if len(stem) != 32 or not all(c in _HEX32_CHARS for c in stem):
+        return None
+    if not HAS_PILLOW:
+        return None
+    try:
+        with Image.open(path) as img:
+            w, h = img.size
+            if max(w, h) > 512:
+                return None
+            info = img.info or {}
+            thumb_uri = info.get("Thumb::URI")
+            if not isinstance(thumb_uri, str) or not thumb_uri:
+                return None
+            return {
+                "uri": thumb_uri,
+                "software": str(info.get("Software", "")),
+                "dimensions": [int(w), int(h)],
+            }
+    except Exception:
+        return None
+
+
 def get_image_meta(path: Path) -> dict[str, Any]:
     """Read image dimensions, camera EXIF flag, and EXIF date from headers without decoding pixels."""
     info: dict[str, Any] = {"dimensions": None, "has_camera_exif": False, "exif_date": None}
